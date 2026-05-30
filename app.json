@@ -1,0 +1,40 @@
+{
+  "expo": {
+    "name": "DepEd Microlearning AI",
+    "slug": "deped-microlearning-ai",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+    "scheme": "deped-microlearning-ai",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#ffffff"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "ph.gov.deped.microlearningai"
+    },
+    "android": {
+      "package": "ph.gov.deped.microlearningai",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#ffffff"
+      },
+      "edgeToEdgeEnabled": true,
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "bundler": "metro",
+      "favicon": "./assets/favicon.png"
+    },
+    "extra": {
+      "appPurpose": "AI-assisted QR-based microlearning intervention for senior high school students"
+    },
+    "plugins": [
+      "expo-sqlite"
+    ]
+  }
+}
