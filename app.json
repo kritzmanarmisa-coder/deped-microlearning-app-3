@@ -1,13 +1,13 @@
 {
   "expo": {
-    "name": "DepEd Microlearning AI",
-    "slug": "deped-microlearning-ai",
+    "name": "Buluhaton AI",
+    "slug": "buluhaton-ai",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "newArchEnabled": true,
-    "scheme": "deped-microlearning-ai",
+    "scheme": "buluhaton-ai",
     "splash": {
       "image": "./assets/splash-icon.png",
       "resizeMode": "contain",
@@ -15,10 +15,10 @@
     },
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "ph.gov.deped.microlearningai"
+      "bundleIdentifier": "ph.gov.deped.buluhatonai"
     },
     "android": {
-      "package": "ph.gov.deped.microlearningai",
+      "package": "ph.gov.deped.buluhatonai",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#ffffff"
@@ -34,7 +34,8 @@
       "appPurpose": "AI-assisted QR-based microlearning intervention for senior high school students"
     },
     "plugins": [
-      "expo-sqlite"
+      "expo-sqlite",
+      "expo-document-picker"
     ]
   }
 }

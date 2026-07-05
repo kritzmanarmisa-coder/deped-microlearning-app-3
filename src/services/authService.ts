@@ -1,137 +1,235 @@
-import { demoAdmin } from '../data/demoCredentials';
-import { isSupabaseConfigured, supabase } from '../lib/supabase';
-import { AdminSession, StudentSession } from '../types/auth';
+import * as Linking from 'expo-linking';
+import * as WebBrowser from 'expo-web-browser';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Platform } from 'react-native';
+import { isSupabaseConfigured, requireSupabase, supabase } from '../lib/supabase';
+import { AdminSession, Session, StudentSession, UserRole } from '../types/auth';
 import { timestampNow } from '../utils/validation';
 
-type StudentLoginInput = {
-  studentCode: string;
-  displayName: string;
-  section: string;
-};
+WebBrowser.maybeCompleteAuthSession();
 
-type AdminLoginInput = {
-  email: string;
-  password: string;
-};
+const PENDING_GOOGLE_ROLE_KEY = 'buluhaton-ai-pending-google-role';
 
-type StudentLoginRpcResponse = {
-  profile_id: string;
-  student_code: string;
-  display_name: string;
-  section: string;
-  logged_in_at: string;
-};
-
-type AdminProfile = {
+type ProfileRow = {
   id: string;
+  auth_user_id: string | null;
+  email: string | null;
   display_name: string | null;
-  role: string;
+  role: UserRole;
+  student_code: string | null;
+  section: string | null;
+  profile_image_url?: string | null;
 };
 
-export async function signInStudent(input: StudentLoginInput): Promise<StudentSession> {
-  if (!isSupabaseConfigured || !supabase) {
-    return {
-      role: 'student',
-      studentCode: input.studentCode,
-      displayName: input.displayName,
-      section: input.section,
-      loggedInAt: timestampNow(),
-      source: 'local-demo',
-    };
-  }
-
-  const { data, error } = await supabase.rpc('student_login', {
-    p_student_code: input.studentCode,
-    p_display_name: input.displayName,
-    p_section: input.section,
-  });
-
-  if (error) {
-    throw new Error(error.message || 'Unable to sign in student.');
-  }
-
-  const row = Array.isArray(data) ? (data[0] as StudentLoginRpcResponse | undefined) : undefined;
-
-  if (!row) {
-    throw new Error('Student login did not return a profile. Please check the Supabase SQL setup.');
-  }
-
+function parseAuthTokensFromUrl(url: string) {
+  const hash = url.includes('#') ? url.split('#')[1] : '';
+  const query = url.includes('?') ? url.split('?')[1].split('#')[0] : '';
+  const params = new URLSearchParams(`${query}${query && hash ? '&' : ''}${hash}`);
   return {
-    role: 'student',
-    profileId: row.profile_id,
-    studentCode: row.student_code,
-    displayName: row.display_name,
-    section: row.section,
-    loggedInAt: row.logged_in_at,
-    source: 'supabase',
+    access_token: params.get('access_token'),
+    refresh_token: params.get('refresh_token'),
   };
 }
 
-export async function signInAdmin(input: AdminLoginInput): Promise<AdminSession> {
-  if (!isSupabaseConfigured || !supabase) {
-    if (input.email !== demoAdmin.email || input.password !== demoAdmin.password) {
-      throw new Error('Invalid demo admin credentials.');
+function getUserDisplayName(user: any) {
+  return (
+    user?.user_metadata?.full_name ||
+    user?.user_metadata?.name ||
+    user?.user_metadata?.display_name ||
+    user?.email?.split('@')[0] ||
+    'Buluhaton AI User'
+  );
+}
+
+function buildSessionFromProfile(profile: ProfileRow): Session {
+  const common = {
+    profileId: profile.id,
+    authUserId: profile.auth_user_id ?? undefined,
+    email: profile.email ?? '',
+    displayName: profile.display_name || profile.email || 'Buluhaton AI User',
+    loggedInAt: timestampNow(),
+    source: 'supabase' as const,
+  };
+
+  if (profile.role === 'admin') {
+    return {
+      ...common,
+      role: 'admin',
+    } satisfies AdminSession;
+  }
+
+  return {
+    ...common,
+    role: 'student',
+    studentCode: profile.student_code ?? undefined,
+    section: profile.section ?? undefined,
+  } satisfies StudentSession;
+}
+
+async function ensureProfileForUser(role: UserRole): Promise<Session> {
+  const client = requireSupabase();
+  const { data: userData, error: userError } = await client.auth.getUser();
+
+  if (userError || !userData.user) {
+    throw new Error(userError?.message || 'No Google account session was returned.');
+  }
+
+  const user = userData.user;
+  const email = user.email ?? '';
+  const displayName = getUserDisplayName(user);
+
+  const { data: existingProfile, error: lookupError } = await client
+    .from('profiles')
+    .select('id, auth_user_id, email, display_name, role, student_code, section, profile_image_url')
+    .eq('auth_user_id', user.id)
+    .maybeSingle<ProfileRow>();
+
+  if (lookupError) {
+    throw new Error(lookupError.message || 'Unable to load user profile.');
+  }
+
+  let profile: ProfileRow | null = existingProfile ?? null;
+
+  if (!profile) {
+    const { data: insertedProfile, error: insertError } = await client
+      .from('profiles')
+      .insert({
+        auth_user_id: user.id,
+        email,
+        display_name: displayName,
+        role,
+      })
+      .select('id, auth_user_id, email, display_name, role, student_code, section, profile_image_url')
+      .single<ProfileRow>();
+
+    if (insertError || !insertedProfile) {
+      throw new Error(insertError?.message || 'Unable to create user profile.');
     }
 
-    return {
-      role: 'admin',
-      email: input.email,
-      displayName: demoAdmin.displayName,
-      loggedInAt: timestampNow(),
-      source: 'local-demo',
-    };
-  }
+    profile = insertedProfile;
+  } else if (profile.role !== role) {
+    const { data: updatedProfile, error: updateError } = await client
+      .from('profiles')
+      .update({
+        role,
+        email,
+        display_name: profile.display_name || displayName,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', profile.id)
+      .select('id, auth_user_id, email, display_name, role, student_code, section, profile_image_url')
+      .single<ProfileRow>();
 
-  const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
-    email: input.email,
-    password: input.password,
-  });
+    if (updateError || !updatedProfile) {
+      throw new Error(updateError?.message || 'Unable to update user role.');
+    }
 
-  if (authError) {
-    throw new Error(authError.message || 'Unable to sign in admin.');
-  }
-
-  const user = authData.user;
-
-  if (!user) {
-    throw new Error('No Supabase user was returned.');
-  }
-
-  const { data: profile, error: profileError } = await supabase
-    .from('profiles')
-    .select('id, display_name, role')
-    .eq('auth_user_id', user.id)
-    .eq('role', 'admin')
-    .maybeSingle<AdminProfile>();
-
-  if (profileError) {
-    throw new Error(profileError.message || 'Unable to load admin profile.');
+    profile = updatedProfile;
+  } else if (profile.email !== email) {
+    await client.from('profiles').update({ email, updated_at: new Date().toISOString() }).eq('id', profile.id);
+    profile = { ...profile, email };
   }
 
   if (!profile) {
-    await supabase.auth.signOut();
-    throw new Error('This account is not registered as an admin in the profiles table.');
+    throw new Error('Unable to create or load the user profile.');
   }
 
-  await supabase.from('activity_logs').insert({
+  await client.from('activity_logs').insert({
     profile_id: profile.id,
-    event_type: 'admin_login',
-    event_value: input.email,
-    metadata: {
-      source: 'expo_app',
-      auth_user_id: user.id,
+    event_type: `${role}_google_login`,
+    event_value: email,
+    metadata: { source: 'expo_app', auth_user_id: user.id },
+  });
+
+  return buildSessionFromProfile(profile);
+}
+
+export async function signInWithGoogle(role: UserRole): Promise<Session> {
+  if (!isSupabaseConfigured) {
+    throw new Error('Google sign-in needs Supabase configuration first. Set up your .env file and enable Google OAuth in Supabase.');
+  }
+
+  const client = requireSupabase();
+  const redirectTo = Linking.createURL('auth/callback');
+  const { data, error } = await client.auth.signInWithOAuth({
+    provider: 'google',
+    options: {
+      redirectTo,
+      skipBrowserRedirect: true,
     },
   });
 
-  return {
-    role: 'admin',
-    profileId: profile.id,
-    authUserId: user.id,
-    email: user.email ?? input.email,
-    displayName: profile.display_name || user.user_metadata?.display_name || 'Admin',
-    loggedInAt: timestampNow(),
-    source: 'supabase',
-  };
+  if (error || !data.url) {
+    throw new Error(error?.message || 'Unable to start Google sign-in.');
+  }
+
+  await AsyncStorage.setItem(PENDING_GOOGLE_ROLE_KEY, role);
+
+  if (Platform.OS === 'web') {
+    window.location.href = data.url;
+    throw new Error('Redirecting to Google sign-in...');
+  }
+
+  const result = await WebBrowser.openAuthSessionAsync(data.url, redirectTo);
+
+  if (result.type !== 'success' || !result.url) {
+    throw new Error('Google sign-in was cancelled.');
+  }
+
+  const tokens = parseAuthTokensFromUrl(result.url);
+  if (tokens.access_token && tokens.refresh_token) {
+    const { error: sessionError } = await client.auth.setSession({
+      access_token: tokens.access_token,
+      refresh_token: tokens.refresh_token,
+    });
+
+    if (sessionError) {
+      throw new Error(sessionError.message || 'Unable to save Google session.');
+    }
+  }
+
+  const session = await ensureProfileForUser(role);
+  await AsyncStorage.removeItem(PENDING_GOOGLE_ROLE_KEY);
+  return session;
+}
+
+export async function completeWebOAuthSession(role: UserRole): Promise<Session | null> {
+  if (!isSupabaseConfigured || !supabase) {
+    return null;
+  }
+
+  const { data } = await supabase.auth.getSession();
+  if (!data.session) {
+    return null;
+  }
+
+  return ensureProfileForUser(role);
+}
+
+export async function getCurrentSupabaseSession(): Promise<Session | null> {
+  if (!isSupabaseConfigured || !supabase) {
+    return null;
+  }
+
+  const { data } = await supabase.auth.getUser();
+  if (!data.user) {
+    return null;
+  }
+
+  const { data: profile } = await supabase
+    .from('profiles')
+    .select('id, auth_user_id, email, display_name, role, student_code, section, profile_image_url')
+    .eq('auth_user_id', data.user.id)
+    .maybeSingle<ProfileRow>();
+
+  if (profile) {
+    return buildSessionFromProfile(profile);
+  }
+
+  const pendingRole = ((await AsyncStorage.getItem(PENDING_GOOGLE_ROLE_KEY)) || 'student') as UserRole;
+  const createdSession = await ensureProfileForUser(pendingRole);
+  await AsyncStorage.removeItem(PENDING_GOOGLE_ROLE_KEY);
+  return createdSession;
 }
 
 export async function signOutCurrentUser(): Promise<void> {

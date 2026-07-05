@@ -43,10 +43,11 @@ export function StudentHomeScreen({ session, onLogout }: StudentHomeScreenProps)
       </View>
 
       <InfoCard title="Student Session" description="This information will later be saved with lesson progress, video events, AI questions, and scores." badge="Demo">
-        <InfoRow label="Learner Code" value={session.studentCode} />
-        <InfoRow label="Section" value={session.section} />
+        <InfoRow label="Google Email" value={session.email} />
+        <InfoRow label="Learner Code" value={session.studentCode || 'To be assigned'} />
+        <InfoRow label="Section" value={session.section || 'To be assigned'} />
         <InfoRow label="Signed In" value={new Date(session.loggedInAt).toLocaleString()} />
-        <InfoRow label="Data Source" value={session.source === 'supabase' ? 'Supabase Database' : 'Local Demo'} />
+        <InfoRow label="Data Source" value="Supabase Auth + Database" />
         {session.profileId ? <InfoRow label="Profile ID" value={session.profileId} /> : null}
       </InfoCard>
 

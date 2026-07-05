@@ -1,12 +1,14 @@
 export type UserRole = 'student' | 'admin';
-export type SessionSource = 'local-demo' | 'supabase';
+export type SessionSource = 'supabase';
 
 export type StudentSession = {
   role: 'student';
   profileId?: string;
-  studentCode: string;
+  authUserId?: string;
+  email: string;
+  studentCode?: string;
   displayName: string;
-  section: string;
+  section?: string;
   loggedInAt: string;
   source: SessionSource;
 };

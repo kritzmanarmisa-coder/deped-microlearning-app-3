@@ -1,22 +1,95 @@
--- Supabase schema for the DepEd Microlearning AI starter app.
--- Run this once in Supabase Dashboard > SQL Editor.
+-- Buluhaton AI Supabase schema
+-- Run this in Supabase Dashboard > SQL Editor.
+-- Prototype mode requested by user: RLS is disabled on app tables for easier testing.
+-- Re-enable RLS and add stricter policies before production/student-wide rollout.
 
 create extension if not exists pgcrypto;
 
 create table if not exists public.profiles (
   id uuid primary key default gen_random_uuid(),
   auth_user_id uuid unique references auth.users(id) on delete cascade,
-  role text not null check (role in ('student', 'admin')),
+  email text unique,
+  role text not null default 'student' check (role in ('student', 'admin')),
   student_code text unique,
   display_name text not null,
   section text,
+  school text,
+  role_title text,
+  department text,
+  profile_image_url text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+alter table public.profiles drop constraint if exists profile_identity_check;
+alter table public.profiles add column if not exists email text;
+alter table public.profiles add column if not exists school text;
+alter table public.profiles add column if not exists role_title text;
+alter table public.profiles add column if not exists department text;
+alter table public.profiles add column if not exists profile_image_url text;
+
+create table if not exists public.admin_settings (
+  id uuid primary key default gen_random_uuid(),
+  owner_profile_id uuid not null unique references public.profiles(id) on delete cascade,
+  school_year_beginning integer not null,
+  school_year_ending integer not null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.subjects (
+  id uuid primary key default gen_random_uuid(),
+  owner_profile_id uuid not null references public.profiles(id) on delete cascade,
+  name text not null,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
-  constraint profile_identity_check check (
-    (role = 'student' and student_code is not null)
-    or
-    (role = 'admin' and auth_user_id is not null)
-  )
+  unique(owner_profile_id, name)
+);
+
+create table if not exists public.interventions (
+  id uuid primary key default gen_random_uuid(),
+  owner_profile_id uuid not null references public.profiles(id) on delete cascade,
+  subject_id uuid references public.subjects(id) on delete cascade,
+  subject_name text not null,
+  topic text not null,
+  competency text not null,
+  description text not null,
+  video_source_type text not null check (video_source_type in ('file', 'link')),
+  video_uri text not null,
+  video_name text,
+  video_size_bytes bigint,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.student_records (
+  id uuid primary key default gen_random_uuid(),
+  owner_profile_id uuid not null references public.profiles(id) on delete cascade,
+  profile_id uuid references public.profiles(id) on delete set null,
+  student_code text,
+  full_name text not null,
+  email text,
+  section text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.class_records (
+  id uuid primary key default gen_random_uuid(),
+  owner_profile_id uuid not null references public.profiles(id) on delete cascade,
+  school_year_key text not null,
+  section text not null,
+  intervention_id uuid references public.interventions(id) on delete set null,
+  intervention_topic text not null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.class_students (
+  class_id uuid not null references public.class_records(id) on delete cascade,
+  student_id uuid not null references public.student_records(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (class_id, student_id)
 );
 
 create table if not exists public.activity_logs (
@@ -30,129 +103,68 @@ create table if not exists public.activity_logs (
   created_at timestamptz not null default now()
 );
 
+create index if not exists profiles_auth_user_id_idx on public.profiles(auth_user_id);
+create index if not exists profiles_email_idx on public.profiles(email);
 create index if not exists profiles_role_idx on public.profiles(role);
-create index if not exists profiles_student_code_idx on public.profiles(student_code);
+create index if not exists subjects_owner_idx on public.subjects(owner_profile_id);
+create index if not exists interventions_owner_idx on public.interventions(owner_profile_id);
+create index if not exists class_records_owner_school_year_idx on public.class_records(owner_profile_id, school_year_key);
+create index if not exists student_records_owner_idx on public.student_records(owner_profile_id);
 create index if not exists activity_logs_profile_id_idx on public.activity_logs(profile_id);
 create index if not exists activity_logs_event_type_idx on public.activity_logs(event_type);
-create index if not exists activity_logs_created_at_idx on public.activity_logs(created_at desc);
 
-alter table public.profiles enable row level security;
-alter table public.activity_logs enable row level security;
-
-drop policy if exists "authenticated users can read own profile" on public.profiles;
-create policy "authenticated users can read own profile"
-on public.profiles
-for select
-to authenticated
-using (auth_user_id = auth.uid());
-
-drop policy if exists "authenticated users can insert own activity logs" on public.activity_logs;
-create policy "authenticated users can insert own activity logs"
-on public.activity_logs
-for insert
-to authenticated
-with check (
-  profile_id in (
-    select id from public.profiles where auth_user_id = auth.uid()
-  )
-);
-
--- Students in this first classroom pilot use learner-code login.
--- The app calls this RPC with the publishable key, so we keep direct table access closed
--- and allow this controlled function to create/update the student profile and login log.
-create or replace function public.student_login(
-  p_student_code text,
-  p_display_name text,
-  p_section text
-)
-returns table (
-  profile_id uuid,
-  student_code text,
-  display_name text,
-  section text,
-  logged_in_at timestamptz
-)
-language plpgsql
-security definer
-set search_path = public
-as $$
-declare
-  v_profile_id uuid;
-  v_student_code text := upper(trim(p_student_code));
-  v_display_name text := trim(p_display_name);
-  v_section text := trim(p_section);
-  v_now timestamptz := now();
-begin
-  if length(v_student_code) < 3 then
-    raise exception 'Learner code must have at least 3 characters.';
-  end if;
-
-  if length(v_display_name) < 2 then
-    raise exception 'Display name is required.';
-  end if;
-
-  if length(v_section) < 2 then
-    raise exception 'Section is required.';
-  end if;
-
-  insert into public.profiles (
-    role,
-    student_code,
-    display_name,
-    section,
-    updated_at
-  )
-  values (
-    'student',
-    v_student_code,
-    v_display_name,
-    v_section,
-    v_now
-  )
-  on conflict (student_code)
-  do update set
-    display_name = excluded.display_name,
-    section = excluded.section,
-    updated_at = v_now
-  returning id into v_profile_id;
-
-  insert into public.activity_logs (
-    profile_id,
-    learner_code,
-    event_type,
-    event_value,
-    metadata
-  )
-  values (
-    v_profile_id,
-    v_student_code,
-    'student_login',
-    v_section,
-    jsonb_build_object('source', 'expo_app')
-  );
-
-  return query
-  select
-    v_profile_id,
-    v_student_code,
-    v_display_name,
-    v_section,
-    v_now;
-end;
-$$;
+alter table public.profiles disable row level security;
+alter table public.admin_settings disable row level security;
+alter table public.subjects disable row level security;
+alter table public.interventions disable row level security;
+alter table public.student_records disable row level security;
+alter table public.class_records disable row level security;
+alter table public.class_students disable row level security;
+alter table public.activity_logs disable row level security;
 
 grant usage on schema public to anon, authenticated;
-grant execute on function public.student_login(text, text, text) to anon, authenticated;
+grant all on all tables in schema public to anon, authenticated;
+grant all on all sequences in schema public to anon, authenticated;
 
--- After creating your admin user in Supabase Authentication, run this example.
--- Replace YOUR_ADMIN_EMAIL and YOUR_ADMIN_NAME first.
---
--- insert into public.profiles (auth_user_id, role, display_name)
--- select id, 'admin', 'YOUR_ADMIN_NAME'
--- from auth.users
--- where email = 'YOUR_ADMIN_EMAIL'
--- on conflict (auth_user_id)
--- do update set
---   role = 'admin',
---   display_name = excluded.display_name,
---   updated_at = now();
+-- Storage buckets for uploaded intervention videos and profile pictures.
+-- Videos may be selected up to 1GB in the app. Supabase project limits still depend on your plan.
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values
+  ('intervention-videos', 'intervention-videos', true, 1073741824, array['video/mp4', 'video/quicktime', 'video/webm', 'video/x-msvideo', 'video/mpeg']),
+  ('profile-images', 'profile-images', true, 10485760, array['image/jpeg', 'image/png', 'image/webp'])
+on conflict (id) do update set
+  public = excluded.public,
+  file_size_limit = excluded.file_size_limit,
+  allowed_mime_types = excluded.allowed_mime_types;
+
+-- Prototype-friendly storage policies. Keep these only for testing.
+drop policy if exists "public read intervention videos" on storage.objects;
+create policy "public read intervention videos"
+on storage.objects for select
+to public
+using (bucket_id in ('intervention-videos', 'profile-images'));
+
+drop policy if exists "authenticated upload app media" on storage.objects;
+create policy "authenticated upload app media"
+on storage.objects for insert
+to authenticated
+with check (bucket_id in ('intervention-videos', 'profile-images'));
+
+drop policy if exists "authenticated update app media" on storage.objects;
+create policy "authenticated update app media"
+on storage.objects for update
+to authenticated
+using (bucket_id in ('intervention-videos', 'profile-images'))
+with check (bucket_id in ('intervention-videos', 'profile-images'));
+
+drop policy if exists "authenticated delete app media" on storage.objects;
+create policy "authenticated delete app media"
+on storage.objects for delete
+to authenticated
+using (bucket_id in ('intervention-videos', 'profile-images'));
+
+-- Optional helper to manually promote an existing Google account to admin.
+-- Replace the email below, then run after that person has logged in once.
+-- update public.profiles
+-- set role = 'admin', updated_at = now()
+-- where email = 'teacher@gmail.com';

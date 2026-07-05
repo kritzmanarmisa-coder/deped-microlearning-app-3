@@ -1,5 +1,5 @@
 {
-  "name": "deped-microlearning-app",
+  "name": "buluhaton-ai",
   "version": "1.0.0",
   "main": "index.ts",
   "scripts": {
@@ -25,7 +25,11 @@
     "react-dom": "19.1.0",
     "react-native": "0.81.5",
     "react-native-url-polyfill": "^3.0.0",
-    "react-native-web": "~0.21.0"
+    "react-native-web": "~0.21.0",
+    "expo-document-picker": "~14.0.7",
+    "expo-linking": "~8.0.10",
+    "expo-web-browser": "~15.0.10",
+    "expo-file-system": "~19.0.20"
   },
   "devDependencies": {
     "@types/react": "~19.1.0",
@@ -33,5 +37,5 @@
     "typescript": "~5.9.2"
   },
   "private": true,
-  "description": "Expo SDK 54 starter app for a DepEd QR-based AI microlearning intervention."
+  "description": "Expo SDK 54 starter app for Buluhaton AI, an AI-powered QR-based microlearning intervention platform."
 }

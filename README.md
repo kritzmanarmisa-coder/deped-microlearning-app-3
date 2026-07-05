@@ -1,191 +1,95 @@
-# DepEd Microlearning AI
+# Buluhaton AI
 
-Expo SDK 54 starter project for a QR-based AI microlearning classroom intervention.
+Expo SDK 54 project for a QR-based AI microlearning classroom intervention app.
 
-This version includes the first database integration step using Supabase:
+This build changes the prototype from local storage to **Supabase-backed saving** and changes login to **Google-only login through Supabase Auth**.
 
-- Student login screen
-- Admin login screen
-- Local demo mode when Supabase is not configured
-- Supabase student learner-code login through a secure RPC function
-- Supabase admin email/password login through Supabase Auth
-- Login activity logging in `activity_logs`
-- Student home screen placeholder
-- Admin dashboard placeholder
-- Expo SDK 54 configuration
-- EAS Build configuration
-- Android, iOS, and web run scripts
+## Main changes in this version
 
----
+- Google-only login for Admin and Student portals
+- Supabase Auth with Google OAuth
+- All admin records saved to Supabase instead of local AsyncStorage:
+  - profile details
+  - school year
+  - subjects
+  - interventions
+  - classes
+  - manually added students
+  - class-student selections
+  - activity logs
+- Supabase Storage support for uploaded intervention videos
+- Video file selection still validates up to 1GB
+- Full `supabase/schema.sql` included
+- RLS disabled on app tables for prototype testing, as requested
 
-## Tech Stack
+## Required Supabase setup
 
-- Expo SDK 54
-- React 19.1
-- React Native 0.81
-- TypeScript
-- Supabase JavaScript client
-- Supabase PostgreSQL database
-- Supabase Auth for admin login
-- EAS Build config through `eas.json`
-- Expo web support through `react-native-web`
+### 1. Create or open your Supabase project
 
----
-
-## Project Structure
-
-```text
-.
-├── App.tsx
-├── app.json
-├── eas.json
-├── index.ts
-├── package.json
-├── supabase
-│   └── schema.sql
-├── src
-│   ├── components
-│   ├── constants
-│   ├── data
-│   ├── lib
-│   │   └── supabase.ts
-│   ├── screens
-│   ├── services
-│   │   └── authService.ts
-│   ├── types
-│   └── utils
-└── tsconfig.json
-```
-
----
-
-## Important: Free Supabase Setup
-
-You can start with Supabase Free Plan for classroom pilot testing.
-
-For this first stage, use Supabase to store:
-
-- student profile records
-- admin profile records
-- login activity logs
-
-For now, host large videos outside Supabase, such as YouTube unlisted, Google Drive, or another video host. This keeps your Supabase free storage and bandwidth usage low.
-
----
-
-## Supabase Setup Steps
-
-### 1. Create a Supabase project
-
-Go to Supabase and create a new project.
-
-Save these values:
+Copy these from Supabase Project Settings > API:
 
 ```text
 Project URL
 Publishable key
 ```
 
-Use the publishable key in the Expo app. Do not use the secret/service-role key inside the app.
+### 2. Enable Google OAuth in Supabase
 
----
+In Supabase Dashboard:
 
-### 2. Run the database SQL
+```text
+Authentication -> Providers -> Google
+```
 
-Open your Supabase project dashboard.
+Enable Google, then add your Google OAuth Client ID and Client Secret.
 
-Go to:
+In Google Cloud Console, add the Supabase callback URL shown in Supabase. It usually looks like:
+
+```text
+https://YOUR-PROJECT-REF.supabase.co/auth/v1/callback
+```
+
+### 3. Run the database SQL
+
+In Supabase:
 
 ```text
 SQL Editor -> New query
 ```
 
-Copy everything from:
+Paste and run:
 
 ```text
 supabase/schema.sql
 ```
 
-Paste it into the SQL Editor and click Run.
+This creates app tables and public storage buckets:
 
-This creates:
+- `profiles`
+- `admin_settings`
+- `subjects`
+- `interventions`
+- `student_records`
+- `class_records`
+- `class_students`
+- `activity_logs`
+- `intervention-videos` storage bucket
+- `profile-images` storage bucket
 
-```text
-profiles
-activity_logs
-student_login RPC function
-basic Row Level Security policies
-```
+RLS is disabled for prototype testing. Re-enable and secure it before a production rollout.
 
----
+### 4. Add your Supabase keys
 
-### 3. Create your admin account
-
-In Supabase Dashboard, go to:
-
-```text
-Authentication -> Users -> Add user
-```
-
-Create your admin email and password.
-
-Example:
-
-```text
-Email: your-email@example.com
-Password: your-secure-password
-```
-
-After creating the user, go back to SQL Editor and run this, replacing the placeholders:
-
-```sql
-insert into public.profiles (auth_user_id, role, display_name)
-select id, 'admin', 'YOUR_ADMIN_NAME'
-from auth.users
-where email = 'YOUR_ADMIN_EMAIL'
-on conflict (auth_user_id)
-do update set
-  role = 'admin',
-  display_name = excluded.display_name,
-  updated_at = now();
-```
-
-Example:
-
-```sql
-insert into public.profiles (auth_user_id, role, display_name)
-select id, 'admin', 'Teacher Admin'
-from auth.users
-where email = 'teacher@example.com'
-on conflict (auth_user_id)
-do update set
-  role = 'admin',
-  display_name = excluded.display_name,
-  updated_at = now();
-```
-
----
-
-### 4. Add your Supabase keys to Expo
-
-Copy `.env.example` to `.env`:
-
-```bash
-cp .env.example .env
-```
-
-Edit `.env`:
+Create `.env` in the project root:
 
 ```text
 EXPO_PUBLIC_SUPABASE_URL=https://your-project-ref.supabase.co
 EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY=your-publishable-key
 ```
 
-Expo requires public client-side environment variables to start with `EXPO_PUBLIC_`.
+Do not place service-role keys or OpenAI API keys inside the Expo app.
 
----
-
-### 5. Run the app
+## Running the app
 
 Install dependencies:
 
@@ -196,7 +100,7 @@ npm install
 Start Expo:
 
 ```bash
-npm start
+npx expo start -c
 ```
 
 Run on web:
@@ -217,167 +121,52 @@ Run on iOS:
 npm run ios
 ```
 
-Type-check:
+## Google login behavior
 
-```bash
-npm run typecheck
-```
+The login page lets the user choose either:
 
----
+- Student
+- Admin
 
-## How login works
-
-### Student login
-
-Student login uses:
+Then the user clicks:
 
 ```text
-learner code + display name + section
+Continue with Google
 ```
 
-When Supabase is configured, the app calls:
+The selected role is saved in the user profile row in Supabase. For a prototype, this keeps login simple. Before production, restrict who can become Admin.
+
+## Student workflow note
+
+Students can sign in with Google. The teacher can manually add students in My Students using student code, name, Gmail, and section. Later, the QR flow can also associate a Google-signed-in student with a class/intervention when the student scans the teacher's QR code.
+
+## Video upload note
+
+The app still allows selecting videos up to 1GB. Uploaded video files are sent to the Supabase Storage bucket named:
 
 ```text
-student_login
+intervention-videos
 ```
 
-This Supabase RPC function:
-
-1. creates or updates the student profile,
-2. writes a `student_login` event to `activity_logs`,
-3. returns the student session to the app.
-
-### Admin login
-
-Admin login uses Supabase Auth email/password.
-
-The admin must also have a matching row in:
-
-```text
-profiles
-```
-
-with:
-
-```text
-role = admin
-```
-
----
-
-## Local demo mode
-
-The app still works without Supabase.
-
-If `.env` is not configured, the app shows:
-
-```text
-Local demo mode
-```
-
-Student demo:
-
-```text
-Learner Code: SHS-001
-Display Name: Juan Learner
-Section: Grade 11 STEM A
-```
-
-Admin demo:
-
-```text
-Email: admin@deped.local
-Password: Admin@123
-```
-
-Once your `.env` file is configured, the app switches to Supabase mode automatically.
-
----
+Your actual free/pro plan storage and bandwidth limits still depend on your Supabase account.
 
 ## EAS Build Commands
 
-Before using EAS, log in to your Expo account:
-
 ```bash
 npx eas-cli login
-```
-
-Configure or link the project:
-
-```bash
 npm run eas:configure
-```
-
-Create an Android preview APK:
-
-```bash
 npm run eas:preview:android
-```
-
-Create an Android development build:
-
-```bash
 npm run eas:development:android
-```
-
-Create production builds for Android and iOS:
-
-```bash
 npm run eas:production:all
 ```
 
-The included `eas.json` contains these profiles:
+## Security reminder
 
-- `development` for internal development builds with `expo-dev-client`
-- `preview` for internal Android APK testing
-- `production` for store-ready builds
+This build is prototype-friendly. Before using it for a real student rollout, review:
 
----
-
-## Important Security Notes
-
-### Supabase keys
-
-Use only the Supabase publishable key in this Expo app.
-
-Never put these in the Expo app:
-
-```text
-service_role key
-secret key
-OpenAI API key
-```
-
-### OpenAI API keys
-
-Do not put your OpenAI API key inside this Expo app.
-
-Use this structure later:
-
-```text
-Expo app -> Supabase Edge Function or backend API -> OpenAI API
-```
-
----
-
-## Suggested Next Development Parts
-
-1. Add lesson table and lesson list
-2. Generate QR links for lessons
-3. Add video player and video progress logs
-4. Add AI Q&A through a Supabase Edge Function or backend API
-5. Add mock exam tables and scoring
-6. Add teacher dashboard analytics
-7. Add CSV/Excel export for intervention records
-
----
-
-## Validation Performed Before Packaging
-
-The updated project was checked with:
-
-```bash
-npm run typecheck
-```
-
-The TypeScript check completed successfully.
+- DepEd/school approval
+- parent/guardian consent if needed
+- privacy notice
+- RLS policies
+- role restrictions for Admin users
+- retention policy for logs and student data
