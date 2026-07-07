@@ -49,6 +49,28 @@ In Google Cloud Console, add the Supabase callback URL shown in Supabase. It usu
 https://YOUR-PROJECT-REF.supabase.co/auth/v1/callback
 ```
 
+Then open:
+
+```text
+Authentication -> URL Configuration
+```
+
+Add these Redirect URLs for local testing and app deep links:
+
+```text
+buluhaton-ai://auth/callback
+http://localhost:8081
+http://localhost:8081/**
+```
+
+Set the Site URL to your Expo web URL during local testing, usually:
+
+```text
+http://localhost:8081
+```
+
+This build now handles the OAuth callback automatically, exchanges the Google login code for a Supabase session, restores the profile, and routes the user into the selected Admin or Student portal.
+
 ### 3. Run the database SQL
 
 In Supabase:

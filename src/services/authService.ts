@@ -21,14 +21,10 @@ type ProfileRow = {
   profile_image_url?: string | null;
 };
 
-function parseAuthTokensFromUrl(url: string) {
+function getParamsFromUrl(url: string) {
   const hash = url.includes('#') ? url.split('#')[1] : '';
   const query = url.includes('?') ? url.split('?')[1].split('#')[0] : '';
-  const params = new URLSearchParams(`${query}${query && hash ? '&' : ''}${hash}`);
-  return {
-    access_token: params.get('access_token'),
-    refresh_token: params.get('refresh_token'),
-  };
+  return new URLSearchParams(`${query}${query && hash ? '&' : ''}${hash}`);
 }
 
 function getUserDisplayName(user: any) {
@@ -39,6 +35,16 @@ function getUserDisplayName(user: any) {
     user?.email?.split('@')[0] ||
     'Buluhaton AI User'
   );
+}
+
+function getOAuthRedirectUrl() {
+  return Linking.createURL('auth/callback');
+}
+
+function cleanWebOAuthUrl() {
+  if (Platform.OS === 'web' && typeof window !== 'undefined' && window.history?.replaceState) {
+    window.history.replaceState({}, document.title, window.location.origin);
+  }
 }
 
 function buildSessionFromProfile(profile: ProfileRow): Session {
@@ -144,29 +150,82 @@ async function ensureProfileForUser(role: UserRole): Promise<Session> {
   return buildSessionFromProfile(profile);
 }
 
+async function getPendingGoogleRole(fallback: UserRole = 'student'): Promise<UserRole> {
+  const savedRole = await AsyncStorage.getItem(PENDING_GOOGLE_ROLE_KEY);
+  return savedRole === 'admin' || savedRole === 'student' ? savedRole : fallback;
+}
+
+async function completeOAuthUrl(url: string, fallbackRole: UserRole = 'student'): Promise<Session | null> {
+  if (!isSupabaseConfigured || !supabase) {
+    return null;
+  }
+
+  const params = getParamsFromUrl(url);
+  const code = params.get('code');
+  const accessToken = params.get('access_token');
+  const refreshToken = params.get('refresh_token');
+  const errorDescription = params.get('error_description') || params.get('error');
+
+  if (errorDescription) {
+    throw new Error(errorDescription);
+  }
+
+  if (!code && !accessToken) {
+    return null;
+  }
+
+  if (code) {
+    const { error } = await supabase.auth.exchangeCodeForSession(code);
+    if (error) {
+      throw new Error(error.message || 'Unable to exchange Google login code for a session.');
+    }
+  } else if (accessToken && refreshToken) {
+    const { error } = await supabase.auth.setSession({
+      access_token: accessToken,
+      refresh_token: refreshToken,
+    });
+    if (error) {
+      throw new Error(error.message || 'Unable to save Google session.');
+    }
+  } else {
+    return null;
+  }
+
+  const role = await getPendingGoogleRole(fallbackRole);
+  const session = await ensureProfileForUser(role);
+  await AsyncStorage.removeItem(PENDING_GOOGLE_ROLE_KEY);
+  cleanWebOAuthUrl();
+  return session;
+}
+
 export async function signInWithGoogle(role: UserRole): Promise<Session> {
   if (!isSupabaseConfigured) {
     throw new Error('Google sign-in needs Supabase configuration first. Set up your .env file and enable Google OAuth in Supabase.');
   }
 
   const client = requireSupabase();
-  const redirectTo = Linking.createURL('auth/callback');
+  const redirectTo = getOAuthRedirectUrl();
+  await AsyncStorage.setItem(PENDING_GOOGLE_ROLE_KEY, role);
+
   const { data, error } = await client.auth.signInWithOAuth({
     provider: 'google',
     options: {
       redirectTo,
       skipBrowserRedirect: true,
+      queryParams: {
+        access_type: 'offline',
+        prompt: 'select_account',
+      },
     },
   });
 
   if (error || !data.url) {
+    await AsyncStorage.removeItem(PENDING_GOOGLE_ROLE_KEY);
     throw new Error(error?.message || 'Unable to start Google sign-in.');
   }
 
-  await AsyncStorage.setItem(PENDING_GOOGLE_ROLE_KEY, role);
-
   if (Platform.OS === 'web') {
-    window.location.href = data.url;
+    window.location.assign(data.url);
     throw new Error('Redirecting to Google sign-in...');
   }
 
@@ -176,38 +235,25 @@ export async function signInWithGoogle(role: UserRole): Promise<Session> {
     throw new Error('Google sign-in was cancelled.');
   }
 
-  const tokens = parseAuthTokensFromUrl(result.url);
-  if (tokens.access_token && tokens.refresh_token) {
-    const { error: sessionError } = await client.auth.setSession({
-      access_token: tokens.access_token,
-      refresh_token: tokens.refresh_token,
-    });
-
-    if (sessionError) {
-      throw new Error(sessionError.message || 'Unable to save Google session.');
-    }
+  const session = await completeOAuthUrl(result.url, role);
+  if (!session) {
+    throw new Error('Google sign-in completed, but no Supabase session was returned.');
   }
 
-  const session = await ensureProfileForUser(role);
-  await AsyncStorage.removeItem(PENDING_GOOGLE_ROLE_KEY);
   return session;
 }
 
-export async function completeWebOAuthSession(role: UserRole): Promise<Session | null> {
-  if (!isSupabaseConfigured || !supabase) {
-    return null;
-  }
-
-  const { data } = await supabase.auth.getSession();
-  if (!data.session) {
-    return null;
-  }
-
-  return ensureProfileForUser(role);
+export async function completeOAuthSessionFromUrl(url: string): Promise<Session | null> {
+  return completeOAuthUrl(url);
 }
 
 export async function getCurrentSupabaseSession(): Promise<Session | null> {
   if (!isSupabaseConfigured || !supabase) {
+    return null;
+  }
+
+  const { data: sessionData } = await supabase.auth.getSession();
+  if (!sessionData.session) {
     return null;
   }
 
@@ -226,13 +272,38 @@ export async function getCurrentSupabaseSession(): Promise<Session | null> {
     return buildSessionFromProfile(profile);
   }
 
-  const pendingRole = ((await AsyncStorage.getItem(PENDING_GOOGLE_ROLE_KEY)) || 'student') as UserRole;
+  const pendingRole = await getPendingGoogleRole('student');
   const createdSession = await ensureProfileForUser(pendingRole);
   await AsyncStorage.removeItem(PENDING_GOOGLE_ROLE_KEY);
   return createdSession;
 }
 
+export function onSupabaseAuthSessionChange(callback: (session: Session | null) => void) {
+  if (!isSupabaseConfigured || !supabase) {
+    return { unsubscribe: () => undefined };
+  }
+
+  const { data } = supabase.auth.onAuthStateChange(async (event, authSession) => {
+    if (event === 'SIGNED_OUT' || !authSession) {
+      callback(null);
+      return;
+    }
+
+    if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'INITIAL_SESSION') {
+      try {
+        callback(await getCurrentSupabaseSession());
+      } catch {
+        // The app also runs an explicit restore on launch. Avoid surfacing transient
+        // profile-creation errors here while OAuth redirect handling is completing.
+      }
+    }
+  });
+
+  return { unsubscribe: () => data.subscription.unsubscribe() };
+}
+
 export async function signOutCurrentUser(): Promise<void> {
+  await AsyncStorage.removeItem(PENDING_GOOGLE_ROLE_KEY);
   if (isSupabaseConfigured && supabase) {
     await supabase.auth.signOut();
   }
