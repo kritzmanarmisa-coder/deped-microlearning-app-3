@@ -1,3 +1,9 @@
+import {
+  FunctionsFetchError,
+  FunctionsHttpError,
+  FunctionsRelayError,
+} from "@supabase/supabase-js";
+
 import { requireSupabase } from '../lib/supabase';
 import { StudentSession } from '../types/auth';
 import { AssignedIntervention } from './studentPortalService';
@@ -194,9 +200,45 @@ export async function sendMessageToTutor(
     },
   });
 
-  if (functionError) throw new Error(functionError.message || 'The AI tutor is unavailable right now.');
-  const answer = String(functionData?.answer || '').trim();
-  if (!answer) throw new Error('The AI tutor returned an empty response. Please try again.');
+  if (functionError) {
+  if (functionError instanceof FunctionsHttpError) {
+    let details: any = null;
+
+    try {
+      details = await functionError.context.json();
+    } catch {
+      try {
+        details = await functionError.context.text();
+      } catch {
+        details = null;
+      }
+    }
+
+    console.error("AI tutor HTTP error:", details);
+
+    const message =
+      typeof details === "object" && details?.error
+        ? String(details.error)
+        : typeof details === "string" && details
+          ? details
+          : "The AI tutor returned an unsuccessful response.";
+
+    throw new Error(message);
+  }
+
+  if (functionError instanceof FunctionsRelayError) {
+    console.error("AI tutor relay error:", functionError);
+    throw new Error("The Supabase AI service could not be reached.");
+  }
+
+  if (functionError instanceof FunctionsFetchError) {
+    console.error("AI tutor network error:", functionError);
+    throw new Error("Unable to connect to the AI tutor service.");
+  }
+
+  console.error("Unknown function error:", functionError);
+  throw new Error(functionError.message);
+}
 
   const { data: savedAssistant, error: assistantError } = await client
     .from('ai_conversation_messages')

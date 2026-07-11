@@ -43,7 +43,7 @@ Deno.serve(async (request) => {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        model: Deno.env.get('OPENAI_MODEL') || 'gpt-5.6-luna',
+        model: "gpt-5-mini",
         instructions: `You are Buluhaton AI, a supportive tutor for Senior High School learners. Stay focused on the assigned lesson. Use clear, age-appropriate language, concise explanations, and step-by-step examples. Encourage understanding instead of simply giving answers to graded assessments. Politely redirect unrelated requests.\n\nLesson topic: ${topic}\nCompetency: ${competency}\nTeacher description: ${description}`,
         input,
         max_output_tokens: 650,
