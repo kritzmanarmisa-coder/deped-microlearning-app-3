@@ -192,3 +192,24 @@ This build is prototype-friendly. Before using it for a real student rollout, re
 - RLS policies
 - role restrictions for Admin users
 - retention policy for logs and student data
+
+## Student Portal assignment flow
+
+The Student Portal now reads assignments directly from Supabase.
+
+A student will see an intervention in **My Buluhaton** only when:
+
+1. The teacher adds the student's Gmail address in **Admin Portal -> Classes -> My Students**.
+2. The teacher creates a class and selects that student.
+3. The class is linked to an existing intervention.
+4. The student signs in using the same Google email address.
+
+On first student login, the app links matching `student_records` rows to the student's `profiles.id`. The Student Portal then reads:
+
+```text
+student_records -> class_students -> class_records -> interventions
+```
+
+The student profile picture and editable basic information are saved in `profiles`, while portal navigation events are saved in `activity_logs`.
+
+If you already ran an older version of `supabase/schema.sql`, run it again. The script is idempotent and adds the indexes used by the Student Portal assignment lookup.

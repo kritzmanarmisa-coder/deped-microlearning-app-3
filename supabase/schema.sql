@@ -110,6 +110,10 @@ create index if not exists subjects_owner_idx on public.subjects(owner_profile_i
 create index if not exists interventions_owner_idx on public.interventions(owner_profile_id);
 create index if not exists class_records_owner_school_year_idx on public.class_records(owner_profile_id, school_year_key);
 create index if not exists student_records_owner_idx on public.student_records(owner_profile_id);
+create index if not exists student_records_profile_idx on public.student_records(profile_id);
+create index if not exists student_records_email_lower_idx on public.student_records(lower(email));
+create index if not exists class_students_student_idx on public.class_students(student_id);
+create index if not exists class_students_class_idx on public.class_students(class_id);
 create index if not exists activity_logs_profile_id_idx on public.activity_logs(profile_id);
 create index if not exists activity_logs_event_type_idx on public.activity_logs(event_type);
 
