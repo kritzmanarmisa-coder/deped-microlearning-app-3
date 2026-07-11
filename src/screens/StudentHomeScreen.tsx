@@ -1,11 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as DocumentPicker from 'expo-document-picker';
 import {
   ActivityIndicator,
   Alert,
   Image,
   KeyboardAvoidingView,
-  Linking,
   Modal,
   Platform,
   Pressable,
@@ -13,11 +12,13 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { AppButton } from '../components/AppButton';
 import { AppTextInput } from '../components/AppTextInput';
 import { InfoCard } from '../components/InfoCard';
+import { TrackedVideoPlayer, VideoProgressSnapshot } from '../components/TrackedVideoPlayer';
 import { colors, radii, spacing } from '../constants/theme';
 import {
   AssignedIntervention,
@@ -27,6 +28,14 @@ import {
   saveStudentProfile,
   StudentProfile,
 } from '../services/studentPortalService';
+import {
+  ensureTutorGreeting,
+  getStudentLearningState,
+  InterventionProgress,
+  saveStudentVideoProgress,
+  sendMessageToTutor,
+  TutorMessage,
+} from '../services/studentChatService';
 import { StudentSession } from '../types/auth';
 
 type StudentHomeScreenProps = {
@@ -257,12 +266,16 @@ export function StudentHomeScreen({ session, onLogout }: StudentHomeScreenProps)
 
         {pageHeader ? <View style={styles.fixedPageHeaderWrap}>{pageHeader}</View> : null}
 
-        <ScrollView
-          contentContainerStyle={styles.scrollContent}
-          keyboardShouldPersistTaps="handled"
-        >
-          {content}
-        </ScrollView>
+        {activePage === 'interventionViewer' && !isLoading ? (
+          <View style={styles.interventionPageWrap}>{content}</View>
+        ) : (
+          <ScrollView
+            contentContainerStyle={styles.scrollContent}
+            keyboardShouldPersistTaps="handled"
+          >
+            {content}
+          </ScrollView>
+        )}
 
         {isMenuOpen ? (
           <Modal animationType="fade" transparent visible onRequestClose={() => setIsMenuOpen(false)}>
@@ -536,44 +549,270 @@ type StudentInterventionScreenProps = {
 };
 
 function StudentInterventionScreen({ assignment, onBackToInbox, session }: StudentInterventionScreenProps) {
-  async function openVideo() {
-    const canOpen = await Linking.canOpenURL(assignment.videoUri);
-    if (!canOpen) {
-      Alert.alert('Unable to open video', 'The attached video address is not available on this device.');
-      return;
-    }
+  const [progress, setProgress] = useState<InterventionProgress>({
+    highestWatchedSeconds: 0,
+    durationSeconds: 0,
+    progressPercent: 0,
+    videoCompleted: false,
+  });
+  const [messages, setMessages] = useState<TutorMessage[]>([]);
+  const [messageText, setMessageText] = useState('');
+  const [isLoadingChat, setIsLoadingChat] = useState(true);
+  const [isSending, setIsSending] = useState(false);
+  const [chatError, setChatError] = useState('');
+  const lastProgressSaveRef = useRef(0);
+  const completionHandledRef = useRef(false);
+  const chatScrollRef = useRef<ScrollView | null>(null);
 
-    await logStudentPortalEvent(session, 'intervention_video_opened', assignment.interventionId, {
-      class_id: assignment.classId,
-      topic: assignment.topic,
+  useEffect(() => {
+    let active = true;
+    setIsLoadingChat(true);
+    setChatError('');
+    completionHandledRef.current = false;
+
+    void getStudentLearningState(session, assignment)
+      .then(async (state) => {
+        if (!active) return;
+        setProgress(state.progress);
+        if (state.progress.videoCompleted) {
+          completionHandledRef.current = true;
+          const restored = state.messages.length > 0
+            ? state.messages
+            : await ensureTutorGreeting(session, assignment);
+          if (active) setMessages(restored);
+        } else {
+          setMessages(state.messages);
+        }
+      })
+      .catch((error) => {
+        if (active) setChatError(error instanceof Error ? error.message : 'Unable to load the learning conversation.');
+      })
+      .finally(() => {
+        if (active) setIsLoadingChat(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [assignment.assignmentId, assignment.classId, assignment.interventionId, session.profileId]);
+
+  useEffect(() => {
+    if (!progress.videoCompleted) return;
+    const timer = setTimeout(() => chatScrollRef.current?.scrollToEnd({ animated: true }), 120);
+    return () => clearTimeout(timer);
+  }, [messages.length, progress.videoCompleted]);
+
+  const handleVideoProgress = useCallback((snapshot: VideoProgressSnapshot) => {
+    setProgress((current) => ({
+      ...current,
+      highestWatchedSeconds: Math.max(current.highestWatchedSeconds, snapshot.highestWatched),
+      durationSeconds: Math.max(current.durationSeconds, snapshot.duration),
+      progressPercent: Math.max(current.progressPercent, snapshot.percentage),
+    }));
+
+    const now = Date.now();
+    if (now - lastProgressSaveRef.current < 5000) return;
+    lastProgressSaveRef.current = now;
+    void saveStudentVideoProgress(session, assignment, {
+      highestWatchedSeconds: snapshot.highestWatched,
+      durationSeconds: snapshot.duration,
+      progressPercent: snapshot.percentage,
     }).catch(() => undefined);
-    await Linking.openURL(assignment.videoUri);
+  }, [assignment, session]);
+
+  const handleVideoCompleted = useCallback(async (snapshot: VideoProgressSnapshot) => {
+    if (completionHandledRef.current) return;
+    completionHandledRef.current = true;
+    setChatError('');
+
+    try {
+      const savedProgress = await saveStudentVideoProgress(session, assignment, {
+        highestWatchedSeconds: snapshot.highestWatched,
+        durationSeconds: snapshot.duration,
+        progressPercent: Math.max(95, snapshot.percentage),
+        videoCompleted: true,
+      });
+      setProgress(savedProgress);
+      const restoredMessages = await ensureTutorGreeting(session, assignment);
+      setMessages(restoredMessages);
+      await logStudentPortalEvent(session, 'intervention_video_completed', assignment.interventionId, {
+        class_id: assignment.classId,
+        progress_percent: savedProgress.progressPercent,
+        highest_watched_seconds: savedProgress.highestWatchedSeconds,
+      }).catch(() => undefined);
+    } catch (error) {
+      completionHandledRef.current = false;
+      setChatError(error instanceof Error ? error.message : 'Unable to unlock the AI tutor.');
+    }
+  }, [assignment, session]);
+
+  async function sendMessage() {
+    const trimmed = messageText.trim();
+    if (!trimmed || !progress.videoCompleted || isSending) return;
+
+    const optimisticMessage: TutorMessage = {
+      id: `pending-${Date.now()}`,
+      role: 'student',
+      content: trimmed,
+      createdAt: new Date().toISOString(),
+    };
+    setMessageText('');
+    setChatError('');
+    setIsSending(true);
+    setMessages((current) => [...current, optimisticMessage]);
+
+    try {
+      const result = await sendMessageToTutor(session, assignment, trimmed, messages);
+      setMessages((current) => [
+        ...current.filter((message) => message.id !== optimisticMessage.id),
+        result.studentMessage,
+        result.assistantMessage,
+      ]);
+      await logStudentPortalEvent(session, 'ai_tutor_question_asked', assignment.interventionId, {
+        class_id: assignment.classId,
+        question: trimmed,
+      }).catch(() => undefined);
+    } catch (error) {
+      setMessages((current) => current.filter((message) => message.id !== optimisticMessage.id));
+      setMessageText(trimmed);
+      setChatError(error instanceof Error ? error.message : 'The AI tutor could not answer right now.');
+    } finally {
+      setIsSending(false);
+    }
   }
 
-  return (
-      <View style={styles.container}>
-        <InfoCard title="Intervention Details" description={assignment.description} badge={assignment.subjectName}>
-          <InfoRow label="Competency" value={assignment.competency} />
-          <InfoRow label="Class / Section" value={assignment.classSection} />
-          <InfoRow label="School Year" value={`SY: ${formatSchoolYearKey(assignment.schoolYearKey)}`} />
-        </InfoCard>
-
-        <InfoCard title="Step 1: Watch the Short Video" description="Open and finish the teacher-provided video before proceeding to the AI tutor and assessment.">
-          <AppButton title="▶ Open Lesson Video" onPress={openVideo} />
-        </InfoCard>
-
-        <InfoCard title="Step 2: Ask the AI Assistant" description="The OpenAI-powered question assistant will be connected in the next development part." badge="Next Module">
-          <AppButton disabled title="Chat with AI Assistant" onPress={() => undefined} variant="outline" />
-        </InfoCard>
-
-        <InfoCard title="Step 3: Complete the Assessment" description="The assessment will unlock after the lesson and AI-supported review flow is connected." badge="Next Module">
-          <AppButton disabled title="Open Assessment" onPress={() => undefined} variant="outline" />
-        </InfoCard>
-
-        <View style={styles.bottomActionBar}>
-          <AppButton title="← Back to My Buluhaton" onPress={onBackToInbox} variant="outline" />
-        </View>
+  if (isLoadingChat) {
+    return (
+      <View style={styles.chatLoadingState}>
+        <ActivityIndicator size="large" />
+        <Text style={styles.loadingText}>Preparing your intervention...</Text>
       </View>
+    );
+  }
+
+  const roundedPercent = Math.min(100, Math.max(0, Math.round(progress.progressPercent)));
+
+  return (
+    <View style={styles.chatScreen}>
+      <ScrollView
+        contentContainerStyle={styles.chatMessagesContent}
+        keyboardShouldPersistTaps="handled"
+        ref={chatScrollRef}
+      >
+        {!progress.videoCompleted ? (
+          <View style={styles.assistantVideoBubble}>
+            <View style={styles.messageRoleRow}>
+              <View style={styles.aiAvatar}><Text style={styles.aiAvatarText}>AI</Text></View>
+              <View style={styles.messageRoleTextBlock}>
+                <Text style={styles.messageRole}>Buluhaton AI</Text>
+                <Text style={styles.messageTime}>First learning message</Text>
+              </View>
+            </View>
+            <Text style={styles.videoMessageTitle}>Watch the short intervention video</Text>
+            <Text style={styles.videoMessageDescription}>
+              This is the video step in your Learning Flow Overview. Watch the lesson carefully. The AI tutor chat will unlock after you have watched at least 95% of the video.
+            </Text>
+            <Text style={styles.videoTopicLabel}>{assignment.topic}</Text>
+            <Text style={styles.videoDescription}>{assignment.description}</Text>
+            <TrackedVideoPlayer
+              alreadyCompleted={progress.videoCompleted}
+              initialHighestWatched={progress.highestWatchedSeconds}
+              onCompleted={handleVideoCompleted}
+              onProgress={handleVideoProgress}
+              uri={assignment.videoUri}
+            />
+            <View style={styles.progressHeaderRow}>
+              <Text style={styles.progressLabel}>Video progress</Text>
+              <Text style={styles.progressValue}>{roundedPercent}% / 95% required</Text>
+            </View>
+            <View style={styles.progressTrack}>
+              <View style={[styles.progressFill, { width: `${Math.min(100, roundedPercent)}%` }]} />
+            </View>
+            <View style={styles.linearNotice}>
+              <Text style={styles.linearNoticeIcon}>🔒</Text>
+              <Text style={styles.linearNoticeText}>
+                Skipping ahead is disabled during your first viewing. After reaching 95%, you may replay or skip through the video.
+              </Text>
+            </View>
+          </View>
+        ) : (
+          <>
+            <View style={styles.videoCompletedBanner}>
+              <Text style={styles.videoCompletedIcon}>✓</Text>
+              <View style={styles.videoCompletedTextBlock}>
+                <Text style={styles.videoCompletedTitle}>Video completed — AI tutor unlocked</Text>
+                <Text style={styles.videoCompletedText}>Ask questions about {assignment.topic} below.</Text>
+              </View>
+            </View>
+            {messages.map((message) => (
+              <View
+                key={message.id}
+                style={message.role === 'student' ? styles.studentMessageRow : styles.assistantMessageRow}
+              >
+                {message.role === 'assistant' ? (
+                  <View style={styles.aiAvatarSmall}><Text style={styles.aiAvatarSmallText}>AI</Text></View>
+                ) : null}
+                <View style={message.role === 'student' ? styles.studentBubble : styles.assistantBubble}>
+                  <Text style={message.role === 'student' ? styles.studentMessageText : styles.assistantMessageText}>
+                    {message.content}
+                  </Text>
+                  <Text style={message.role === 'student' ? styles.studentMessageTime : styles.assistantMessageTime}>
+                    {new Date(message.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                  </Text>
+                </View>
+              </View>
+            ))}
+            {isSending ? (
+              <View style={styles.assistantMessageRow}>
+                <View style={styles.aiAvatarSmall}><Text style={styles.aiAvatarSmallText}>AI</Text></View>
+                <View style={styles.typingBubble}>
+                  <ActivityIndicator size="small" />
+                  <Text style={styles.typingText}>Buluhaton AI is thinking...</Text>
+                </View>
+              </View>
+            ) : null}
+          </>
+        )}
+        {chatError ? <Text style={styles.chatErrorText}>{chatError}</Text> : null}
+      </ScrollView>
+
+      <View style={styles.chatComposerWrap}>
+        {!progress.videoCompleted ? (
+          <View style={styles.lockedComposerNotice}>
+            <Text style={styles.lockedComposerText}>🔒 Finish watching at least 95% of the video to unlock the AI tutor.</Text>
+          </View>
+        ) : null}
+        <View style={styles.chatComposerRow}>
+          <TextInput
+            accessibilityLabel="Message Buluhaton AI"
+            editable={progress.videoCompleted && !isSending}
+            multiline
+            onChangeText={setMessageText}
+            onSubmitEditing={() => void sendMessage()}
+            placeholder={progress.videoCompleted ? 'Ask Buluhaton AI about this lesson...' : 'Chat is locked until the video is completed'}
+            placeholderTextColor={colors.muted}
+            style={[styles.chatInput, !progress.videoCompleted && styles.chatInputLocked]}
+            value={messageText}
+          />
+          <Pressable
+            accessibilityLabel="Send message"
+            accessibilityRole="button"
+            disabled={!progress.videoCompleted || !messageText.trim() || isSending}
+            onPress={() => void sendMessage()}
+            style={({ pressed }) => [
+              styles.sendButton,
+              (!progress.videoCompleted || !messageText.trim() || isSending) && styles.sendButtonDisabled,
+              pressed && styles.pressed,
+            ]}
+          >
+            <Text style={styles.sendButtonText}>➤</Text>
+          </Pressable>
+        </View>
+        <Pressable accessibilityRole="button" onPress={onBackToInbox} style={({ pressed }) => [styles.backToInboxButton, pressed && styles.pressed]}>
+          <Text style={styles.backToInboxText}>← Back to My Buluhaton</Text>
+        </Pressable>
+      </View>
+    </View>
   );
 }
 
@@ -1020,6 +1259,328 @@ const styles = StyleSheet.create({
     backgroundColor: colors.background,
     paddingBottom: spacing.sm,
     paddingTop: spacing.md,
+  },
+  interventionPageWrap: {
+    alignSelf: 'center',
+    flex: 1,
+    maxWidth: 760,
+    width: '100%',
+  },
+  chatScreen: {
+    backgroundColor: colors.background,
+    flex: 1,
+    width: '100%',
+  },
+  chatLoadingState: {
+    alignItems: 'center',
+    flex: 1,
+    justifyContent: 'center',
+    minHeight: 360,
+  },
+  chatMessagesContent: {
+    paddingBottom: spacing.xl,
+    paddingHorizontal: spacing.xl,
+    paddingTop: spacing.lg,
+  },
+  assistantVideoBubble: {
+    alignSelf: 'stretch',
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    padding: spacing.lg,
+  },
+  messageRoleRow: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: spacing.sm,
+  },
+  aiAvatar: {
+    alignItems: 'center',
+    backgroundColor: colors.primary,
+    borderRadius: radii.pill,
+    height: 38,
+    justifyContent: 'center',
+    width: 38,
+  },
+  aiAvatarText: {
+    color: colors.surface,
+    fontSize: 13,
+    fontWeight: '900',
+  },
+  messageRoleTextBlock: {
+    flex: 1,
+  },
+  messageRole: {
+    color: colors.text,
+    fontSize: 14,
+    fontWeight: '900',
+  },
+  messageTime: {
+    color: colors.muted,
+    fontSize: 11,
+    marginTop: 2,
+  },
+  videoMessageTitle: {
+    color: colors.text,
+    fontSize: 21,
+    fontWeight: '900',
+    marginTop: spacing.lg,
+  },
+  videoMessageDescription: {
+    color: colors.muted,
+    fontSize: 14,
+    lineHeight: 21,
+    marginTop: spacing.sm,
+  },
+  videoTopicLabel: {
+    color: colors.primary,
+    fontSize: 16,
+    fontWeight: '900',
+    marginTop: spacing.lg,
+  },
+  videoDescription: {
+    color: colors.text,
+    fontSize: 14,
+    lineHeight: 21,
+    marginBottom: spacing.md,
+    marginTop: spacing.xs,
+  },
+  progressHeaderRow: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginTop: spacing.lg,
+  },
+  progressLabel: {
+    color: colors.text,
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  progressValue: {
+    color: colors.primary,
+    fontSize: 12,
+    fontWeight: '900',
+  },
+  progressTrack: {
+    backgroundColor: colors.surfaceSoft,
+    borderRadius: radii.pill,
+    height: 10,
+    marginTop: spacing.sm,
+    overflow: 'hidden',
+  },
+  progressFill: {
+    backgroundColor: colors.primary,
+    borderRadius: radii.pill,
+    height: '100%',
+  },
+  linearNotice: {
+    alignItems: 'flex-start',
+    backgroundColor: '#fff7ed',
+    borderColor: '#fed7aa',
+    borderRadius: radii.md,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: spacing.sm,
+    marginTop: spacing.md,
+    padding: spacing.md,
+  },
+  linearNoticeIcon: {
+    fontSize: 15,
+  },
+  linearNoticeText: {
+    color: '#9a3412',
+    flex: 1,
+    fontSize: 12,
+    lineHeight: 18,
+  },
+  videoCompletedBanner: {
+    alignItems: 'center',
+    backgroundColor: '#ecfdf5',
+    borderColor: '#a7f3d0',
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: spacing.md,
+    marginBottom: spacing.xl,
+    padding: spacing.md,
+  },
+  videoCompletedIcon: {
+    alignItems: 'center',
+    backgroundColor: colors.success,
+    borderRadius: radii.pill,
+    color: colors.surface,
+    fontSize: 16,
+    fontWeight: '900',
+    overflow: 'hidden',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  videoCompletedTextBlock: {
+    flex: 1,
+  },
+  videoCompletedTitle: {
+    color: '#065f46',
+    fontSize: 14,
+    fontWeight: '900',
+  },
+  videoCompletedText: {
+    color: '#047857',
+    fontSize: 12,
+    marginTop: 3,
+  },
+  assistantMessageRow: {
+    alignItems: 'flex-start',
+    flexDirection: 'row',
+    gap: spacing.sm,
+    marginBottom: spacing.md,
+    maxWidth: '92%',
+  },
+  studentMessageRow: {
+    alignSelf: 'flex-end',
+    marginBottom: spacing.md,
+    maxWidth: '84%',
+  },
+  aiAvatarSmall: {
+    alignItems: 'center',
+    backgroundColor: colors.primary,
+    borderRadius: radii.pill,
+    height: 30,
+    justifyContent: 'center',
+    width: 30,
+  },
+  aiAvatarSmallText: {
+    color: colors.surface,
+    fontSize: 10,
+    fontWeight: '900',
+  },
+  assistantBubble: {
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderRadius: radii.lg,
+    borderTopLeftRadius: 4,
+    borderWidth: 1,
+    flexShrink: 1,
+    padding: spacing.md,
+  },
+  studentBubble: {
+    backgroundColor: colors.primary,
+    borderRadius: radii.lg,
+    borderBottomRightRadius: 4,
+    padding: spacing.md,
+  },
+  assistantMessageText: {
+    color: colors.text,
+    fontSize: 14,
+    lineHeight: 21,
+  },
+  studentMessageText: {
+    color: colors.surface,
+    fontSize: 14,
+    lineHeight: 21,
+  },
+  assistantMessageTime: {
+    color: colors.muted,
+    fontSize: 10,
+    marginTop: spacing.xs,
+  },
+  studentMessageTime: {
+    color: '#dbeafe',
+    fontSize: 10,
+    marginTop: spacing.xs,
+    textAlign: 'right',
+  },
+  typingBubble: {
+    alignItems: 'center',
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderRadius: radii.lg,
+    borderTopLeftRadius: 4,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: spacing.sm,
+    padding: spacing.md,
+  },
+  typingText: {
+    color: colors.muted,
+    fontSize: 13,
+  },
+  chatErrorText: {
+    backgroundColor: '#fee2e2',
+    borderRadius: radii.md,
+    color: '#b91c1c',
+    fontSize: 13,
+    lineHeight: 19,
+    marginTop: spacing.sm,
+    padding: spacing.md,
+  },
+  chatComposerWrap: {
+    backgroundColor: colors.surface,
+    borderTopColor: colors.border,
+    borderTopWidth: 1,
+    paddingBottom: Platform.OS === 'ios' ? spacing.lg : spacing.md,
+    paddingHorizontal: spacing.xl,
+    paddingTop: spacing.md,
+  },
+  lockedComposerNotice: {
+    backgroundColor: colors.surfaceSoft,
+    borderRadius: radii.md,
+    marginBottom: spacing.sm,
+    padding: spacing.sm,
+  },
+  lockedComposerText: {
+    color: colors.muted,
+    fontSize: 12,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  chatComposerRow: {
+    alignItems: 'flex-end',
+    flexDirection: 'row',
+    gap: spacing.sm,
+  },
+  chatInput: {
+    backgroundColor: colors.background,
+    borderColor: colors.border,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    color: colors.text,
+    flex: 1,
+    fontSize: 14,
+    maxHeight: 120,
+    minHeight: 48,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  chatInputLocked: {
+    backgroundColor: colors.surfaceSoft,
+    color: colors.muted,
+  },
+  sendButton: {
+    alignItems: 'center',
+    backgroundColor: colors.primary,
+    borderRadius: radii.pill,
+    height: 48,
+    justifyContent: 'center',
+    width: 48,
+  },
+  sendButtonDisabled: {
+    backgroundColor: '#bfdbfe',
+  },
+  sendButtonText: {
+    color: colors.surface,
+    fontSize: 19,
+    fontWeight: '900',
+  },
+  backToInboxButton: {
+    alignItems: 'center',
+    marginTop: spacing.sm,
+    paddingVertical: spacing.xs,
+  },
+  backToInboxText: {
+    color: colors.primary,
+    fontSize: 12,
+    fontWeight: '900',
   },
   pressed: {
     opacity: 0.86,

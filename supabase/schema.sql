@@ -103,6 +103,32 @@ create table if not exists public.activity_logs (
   created_at timestamptz not null default now()
 );
 
+
+create table if not exists public.student_intervention_progress (
+  id uuid primary key default gen_random_uuid(),
+  profile_id uuid not null references public.profiles(id) on delete cascade,
+  class_id uuid not null references public.class_records(id) on delete cascade,
+  intervention_id uuid not null references public.interventions(id) on delete cascade,
+  highest_watched_seconds double precision not null default 0,
+  duration_seconds double precision not null default 0,
+  progress_percent double precision not null default 0,
+  video_completed boolean not null default false,
+  video_completed_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique(profile_id, class_id, intervention_id)
+);
+
+create table if not exists public.ai_conversation_messages (
+  id uuid primary key default gen_random_uuid(),
+  profile_id uuid not null references public.profiles(id) on delete cascade,
+  class_id uuid not null references public.class_records(id) on delete cascade,
+  intervention_id uuid not null references public.interventions(id) on delete cascade,
+  role text not null check (role in ('student', 'assistant')),
+  content text not null,
+  created_at timestamptz not null default now()
+);
+
 create index if not exists profiles_auth_user_id_idx on public.profiles(auth_user_id);
 create index if not exists profiles_email_idx on public.profiles(email);
 create index if not exists profiles_role_idx on public.profiles(role);
@@ -116,6 +142,8 @@ create index if not exists class_students_student_idx on public.class_students(s
 create index if not exists class_students_class_idx on public.class_students(class_id);
 create index if not exists activity_logs_profile_id_idx on public.activity_logs(profile_id);
 create index if not exists activity_logs_event_type_idx on public.activity_logs(event_type);
+create index if not exists student_intervention_progress_lookup_idx on public.student_intervention_progress(profile_id, class_id, intervention_id);
+create index if not exists ai_conversation_messages_lookup_idx on public.ai_conversation_messages(profile_id, class_id, intervention_id, created_at);
 
 alter table public.profiles disable row level security;
 alter table public.admin_settings disable row level security;
@@ -125,6 +153,8 @@ alter table public.student_records disable row level security;
 alter table public.class_records disable row level security;
 alter table public.class_students disable row level security;
 alter table public.activity_logs disable row level security;
+alter table public.student_intervention_progress disable row level security;
+alter table public.ai_conversation_messages disable row level security;
 
 grant usage on schema public to anon, authenticated;
 grant all on all tables in schema public to anon, authenticated;

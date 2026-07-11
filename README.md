@@ -95,6 +95,8 @@ This creates app tables and public storage buckets:
 - `class_records`
 - `class_students`
 - `activity_logs`
+- `student_intervention_progress`
+- `ai_conversation_messages`
 - `intervention-videos` storage bucket
 - `profile-images` storage bucket
 
@@ -213,3 +215,41 @@ student_records -> class_students -> class_records -> interventions
 The student profile picture and editable basic information are saved in `profiles`, while portal navigation events are saved in `activity_logs`.
 
 If you already ran an older version of `supabase/schema.sql`, run it again. The script is idempotent and adds the indexes used by the Student Portal assignment lookup.
+
+## Student conversation intervention flow
+
+This version changes an assigned intervention into a chat-style learning frame:
+
+1. The intervention video appears as the first Buluhaton AI message together with the teacher's description.
+2. The student must watch at least 95% of the video before the chat input unlocks.
+3. During the first viewing, seeking ahead is blocked. After the 95% requirement is reached, replay seeking is allowed.
+4. Uploaded/direct video files play inside the frame. YouTube and Vimeo links are embedded inside the frame rather than opening another page.
+5. After completion, the video is removed from the conversation view and the AI tutor conversation is shown.
+6. Video progress, completion, student questions, AI responses, and timestamps are saved to Supabase and restored when the intervention is reopened.
+
+Run `supabase/schema.sql` again. It adds:
+
+- `student_intervention_progress`
+- `ai_conversation_messages`
+
+### Deploy the AI tutor Edge Function
+
+The OpenAI API key must remain server-side. This project includes:
+
+```text
+supabase/functions/ai-tutor/index.ts
+```
+
+From the project folder:
+
+```bash
+npx supabase login
+npx supabase link --project-ref YOUR_PROJECT_REF
+npx supabase secrets set OPENAI_API_KEY=YOUR_OPENAI_API_KEY
+npx supabase secrets set OPENAI_MODEL=gpt-5.6-luna
+npx supabase functions deploy ai-tutor
+```
+
+`OPENAI_MODEL` is optional. If omitted, the function uses `gpt-5.6-luna` as its cost-sensitive default.
+
+Do not place `OPENAI_API_KEY` in `.env` or any `EXPO_PUBLIC_` variable. The Expo app calls the authenticated Supabase Edge Function, and the function calls the OpenAI Responses API.
