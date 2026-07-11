@@ -2,7 +2,7 @@ import {
   FunctionsFetchError,
   FunctionsHttpError,
   FunctionsRelayError,
-} from "@supabase/supabase-js";
+} from '@supabase/supabase-js';
 
 import { requireSupabase } from '../lib/supabase';
 import { StudentSession } from '../types/auth';
@@ -30,8 +30,17 @@ export type StudentLearningState = {
   messages: TutorMessage[];
 };
 
+type AiTutorResponse = {
+  answer?: unknown;
+  error?: unknown;
+  code?: unknown;
+  type?: unknown;
+};
+
 function ensureProfileId(session: StudentSession) {
-  if (!session.profileId) throw new Error('Your student profile is unavailable. Please sign in again.');
+  if (!session.profileId) {
+    throw new Error('Your student profile is unavailable. Please sign in again.');
+  }
   return session.profileId;
 }
 
@@ -42,6 +51,38 @@ function toMessage(row: any): TutorMessage {
     content: row.content,
     createdAt: row.created_at,
   };
+}
+
+function getErrorMessage(details: unknown, fallback: string): string {
+  if (typeof details === 'string' && details.trim()) return details.trim();
+
+  if (details && typeof details === 'object') {
+    const record = details as Record<string, unknown>;
+    if (typeof record.error === 'string' && record.error.trim()) return record.error.trim();
+    if (typeof record.message === 'string' && record.message.trim()) return record.message.trim();
+  }
+
+  return fallback;
+}
+
+async function parseFunctionHttpError(error: FunctionsHttpError): Promise<string> {
+  try {
+    const response = error.context;
+    const contentType = response.headers.get('content-type') || '';
+
+    if (contentType.includes('application/json')) {
+      const details = await response.json();
+      console.error('AI tutor Edge Function HTTP error:', details);
+      return getErrorMessage(details, `The AI tutor returned HTTP ${response.status}.`);
+    }
+
+    const text = await response.text();
+    console.error('AI tutor Edge Function HTTP error:', text);
+    return getErrorMessage(text, `The AI tutor returned HTTP ${response.status}.`);
+  } catch (parseError) {
+    console.error('Unable to read AI tutor Edge Function error response:', parseError);
+    return 'The AI tutor returned an unsuccessful response.';
+  }
 }
 
 export async function getStudentLearningState(
@@ -168,30 +209,35 @@ export async function sendMessageToTutor(
   const client = requireSupabase();
   const profileId = ensureProfileId(session);
   const trimmed = content.trim();
+
   if (!trimmed) throw new Error('Type a question before sending.');
   if (trimmed.length > 2000) throw new Error('Please keep the question under 2,000 characters.');
 
-  const { data: savedStudent, error: studentError } = await client
-    .from('ai_conversation_messages')
-    .insert({
-      profile_id: profileId,
-      class_id: assignment.classId,
-      intervention_id: assignment.interventionId,
-      role: 'student',
+  const { data: authData, error: authError } = await client.auth.getSession();
+  if (authError) throw new Error(authError.message || 'Unable to verify your login session.');
+  if (!authData.session?.access_token) {
+    throw new Error('Your login session has expired. Please log out and sign in with Google again.');
+  }
+
+  const recentHistory = [
+    ...currentMessages.filter((message) => !message.id.startsWith('pending-')),
+    {
+      id: 'current-question',
+      role: 'student' as const,
       content: trimmed,
-    })
-    .select('id, role, content, created_at')
-    .single();
+      createdAt: new Date().toISOString(),
+    },
+  ]
+    .slice(-20)
+    .map((message) => ({
+      role: message.role,
+      content: message.content,
+    }));
 
-  if (studentError || !savedStudent) throw new Error(studentError?.message || 'Unable to save your question.');
-  const studentMessage = toMessage(savedStudent);
-
-  const recentHistory = [...currentMessages, studentMessage].slice(-20).map((message) => ({
-    role: message.role,
-    content: message.content,
-  }));
-
-  const { data: functionData, error: functionError } = await client.functions.invoke('ai-tutor', {
+  const { data: functionData, error: functionError } = await client.functions.invoke<AiTutorResponse>('ai-tutor', {
+    headers: {
+      Authorization: `Bearer ${authData.session.access_token}`,
+    },
     body: {
       topic: assignment.topic,
       competency: assignment.competency,
@@ -201,57 +247,67 @@ export async function sendMessageToTutor(
   });
 
   if (functionError) {
-  if (functionError instanceof FunctionsHttpError) {
-    let details: any = null;
-
-    try {
-      details = await functionError.context.json();
-    } catch {
-      try {
-        details = await functionError.context.text();
-      } catch {
-        details = null;
-      }
+    if (functionError instanceof FunctionsHttpError) {
+      throw new Error(await parseFunctionHttpError(functionError));
     }
 
-    console.error("AI tutor HTTP error:", details);
+    if (functionError instanceof FunctionsRelayError) {
+      console.error('AI tutor relay error:', functionError);
+      throw new Error('The Supabase AI service could not be reached. Please try again.');
+    }
 
-    const message =
-      typeof details === "object" && details?.error
-        ? String(details.error)
-        : typeof details === "string" && details
-          ? details
-          : "The AI tutor returned an unsuccessful response.";
+    if (functionError instanceof FunctionsFetchError) {
+      console.error('AI tutor network error:', functionError);
+      throw new Error('Unable to connect to the AI tutor service. Check your connection and try again.');
+    }
 
-    throw new Error(message);
+    console.error('Unknown AI tutor function error:', functionError);
+    throw new Error(functionError.message || 'The AI tutor could not process your question.');
   }
 
-  if (functionError instanceof FunctionsRelayError) {
-    console.error("AI tutor relay error:", functionError);
-    throw new Error("The Supabase AI service could not be reached.");
+  if (functionData?.error) {
+    throw new Error(getErrorMessage(functionData, 'The AI tutor could not process your question.'));
   }
 
-  if (functionError instanceof FunctionsFetchError) {
-    console.error("AI tutor network error:", functionError);
-    throw new Error("Unable to connect to the AI tutor service.");
+  const answer = typeof functionData?.answer === 'string' ? functionData.answer.trim() : '';
+  if (!answer) {
+    console.error('AI tutor returned an invalid payload:', functionData);
+    throw new Error('The AI tutor returned an empty response. Please try again.');
   }
 
-  console.error("Unknown function error:", functionError);
-  throw new Error(functionError.message);
-}
-
-  const { data: savedAssistant, error: assistantError } = await client
+  const { data: savedRows, error: saveError } = await client
     .from('ai_conversation_messages')
-    .insert({
-      profile_id: profileId,
-      class_id: assignment.classId,
-      intervention_id: assignment.interventionId,
-      role: 'assistant',
-      content: answer,
-    })
-    .select('id, role, content, created_at')
-    .single();
+    .insert([
+      {
+        profile_id: profileId,
+        class_id: assignment.classId,
+        intervention_id: assignment.interventionId,
+        role: 'student',
+        content: trimmed,
+      },
+      {
+        profile_id: profileId,
+        class_id: assignment.classId,
+        intervention_id: assignment.interventionId,
+        role: 'assistant',
+        content: answer,
+      },
+    ])
+    .select('id, role, content, created_at');
 
-  if (assistantError || !savedAssistant) throw new Error(assistantError?.message || 'Unable to save the AI tutor response.');
-  return { studentMessage, assistantMessage: toMessage(savedAssistant) };
+  if (saveError || !savedRows || savedRows.length < 2) {
+    throw new Error(saveError?.message || 'The conversation could not be saved.');
+  }
+
+  const studentRow = savedRows.find((row) => row.role === 'student');
+  const assistantRow = savedRows.find((row) => row.role === 'assistant');
+
+  if (!studentRow || !assistantRow) {
+    throw new Error('The saved conversation response was incomplete.');
+  }
+
+  return {
+    studentMessage: toMessage(studentRow),
+    assistantMessage: toMessage(assistantRow),
+  };
 }

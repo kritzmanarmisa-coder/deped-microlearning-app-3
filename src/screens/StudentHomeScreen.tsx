@@ -555,6 +555,9 @@ function StudentInterventionScreen({ assignment, onBackToInbox, session }: Stude
     progressPercent: 0,
     videoCompleted: false,
   });
+  const [initialVideoState, setInitialVideoState] = useState({
+    highestWatchedSeconds: 0,
+  });
   const [messages, setMessages] = useState<TutorMessage[]>([]);
   const [messageText, setMessageText] = useState('');
   const [isLoadingChat, setIsLoadingChat] = useState(true);
@@ -568,11 +571,15 @@ function StudentInterventionScreen({ assignment, onBackToInbox, session }: Stude
     let active = true;
     setIsLoadingChat(true);
     setChatError('');
+    setInitialVideoState({ highestWatchedSeconds: 0 });
     completionHandledRef.current = false;
 
     void getStudentLearningState(session, assignment)
       .then(async (state) => {
         if (!active) return;
+        setInitialVideoState({
+          highestWatchedSeconds: state.progress.highestWatchedSeconds,
+        });
         setProgress(state.progress);
         if (state.progress.videoCompleted) {
           completionHandledRef.current = true;
@@ -603,12 +610,25 @@ function StudentInterventionScreen({ assignment, onBackToInbox, session }: Stude
   }, [messages.length, progress.videoCompleted]);
 
   const handleVideoProgress = useCallback((snapshot: VideoProgressSnapshot) => {
-    setProgress((current) => ({
-      ...current,
-      highestWatchedSeconds: Math.max(current.highestWatchedSeconds, snapshot.highestWatched),
-      durationSeconds: Math.max(current.durationSeconds, snapshot.duration),
-      progressPercent: Math.max(current.progressPercent, snapshot.percentage),
-    }));
+    setProgress((current) => {
+      const nextHighest = Math.max(current.highestWatchedSeconds, snapshot.highestWatched);
+      const nextDuration = Math.max(current.durationSeconds, snapshot.duration);
+      const nextPercent = Math.max(current.progressPercent, snapshot.percentage);
+
+      const meaningfulChange =
+        nextHighest - current.highestWatchedSeconds >= 0.75 ||
+        nextDuration !== current.durationSeconds ||
+        nextPercent - current.progressPercent >= 0.5;
+
+      if (!meaningfulChange) return current;
+
+      return {
+        ...current,
+        highestWatchedSeconds: nextHighest,
+        durationSeconds: nextDuration,
+        progressPercent: nextPercent,
+      };
+    });
 
     const now = Date.now();
     if (now - lastProgressSaveRef.current < 5000) return;
@@ -699,43 +719,51 @@ function StudentInterventionScreen({ assignment, onBackToInbox, session }: Stude
         keyboardShouldPersistTaps="handled"
         ref={chatScrollRef}
       >
-        {!progress.videoCompleted ? (
-          <View style={styles.assistantVideoBubble}>
-            <View style={styles.messageRoleRow}>
-              <View style={styles.aiAvatar}><Text style={styles.aiAvatarText}>AI</Text></View>
-              <View style={styles.messageRoleTextBlock}>
-                <Text style={styles.messageRole}>Buluhaton AI</Text>
-                <Text style={styles.messageTime}>First learning message</Text>
-              </View>
-            </View>
-            <Text style={styles.videoMessageTitle}>Watch the short intervention video</Text>
-            <Text style={styles.videoMessageDescription}>
-              This is the video step in your Learning Flow Overview. Watch the lesson carefully. The AI tutor chat will unlock after you have watched at least 95% of the video.
-            </Text>
-            <Text style={styles.videoTopicLabel}>{assignment.topic}</Text>
-            <Text style={styles.videoDescription}>{assignment.description}</Text>
-            <TrackedVideoPlayer
-              alreadyCompleted={progress.videoCompleted}
-              initialHighestWatched={progress.highestWatchedSeconds}
-              onCompleted={handleVideoCompleted}
-              onProgress={handleVideoProgress}
-              uri={assignment.videoUri}
-            />
-            <View style={styles.progressHeaderRow}>
-              <Text style={styles.progressLabel}>Video progress</Text>
-              <Text style={styles.progressValue}>{roundedPercent}% / 95% required</Text>
-            </View>
-            <View style={styles.progressTrack}>
-              <View style={[styles.progressFill, { width: `${Math.min(100, roundedPercent)}%` }]} />
-            </View>
-            <View style={styles.linearNotice}>
-              <Text style={styles.linearNoticeIcon}>🔒</Text>
-              <Text style={styles.linearNoticeText}>
-                Skipping ahead is disabled during your first viewing. After reaching 95%, you may replay or skip through the video.
-              </Text>
+        <View style={styles.assistantVideoBubble}>
+          <View style={styles.messageRoleRow}>
+            <View style={styles.aiAvatar}><Text style={styles.aiAvatarText}>AI</Text></View>
+            <View style={styles.messageRoleTextBlock}>
+              <Text style={styles.messageRole}>Buluhaton AI</Text>
+              <Text style={styles.messageTime}>First learning message</Text>
             </View>
           </View>
-        ) : (
+          <Text style={styles.videoMessageTitle}>
+            {progress.videoCompleted ? 'Review the intervention video' : 'Watch the short intervention video'}
+          </Text>
+          <Text style={styles.videoMessageDescription}>
+            {progress.videoCompleted
+              ? 'You have completed the required viewing. The video remains available here whenever you need to review the lesson.'
+              : 'This is the video step in your Learning Flow Overview. Watch the lesson carefully. The AI tutor chat will unlock after you have watched at least 95% of the video.'}
+          </Text>
+          <Text style={styles.videoTopicLabel}>{assignment.topic}</Text>
+          <Text style={styles.videoDescription}>{assignment.description}</Text>
+          <TrackedVideoPlayer
+            alreadyCompleted={progress.videoCompleted}
+            initialHighestWatched={initialVideoState.highestWatchedSeconds}
+            onCompleted={handleVideoCompleted}
+            onProgress={handleVideoProgress}
+            uri={assignment.videoUri}
+          />
+          <View style={styles.progressHeaderRow}>
+            <Text style={styles.progressLabel}>Video progress</Text>
+            <Text style={styles.progressValue}>
+              {progress.videoCompleted ? `${roundedPercent}% completed` : `${roundedPercent}% / 95% required`}
+            </Text>
+          </View>
+          <View style={styles.progressTrack}>
+            <View style={[styles.progressFill, { width: `${Math.min(100, roundedPercent)}%` }]} />
+          </View>
+          <View style={styles.linearNotice}>
+            <Text style={styles.linearNoticeIcon}>{progress.videoCompleted ? '🔓' : '🔒'}</Text>
+            <Text style={styles.linearNoticeText}>
+              {progress.videoCompleted
+                ? 'Replay and seeking are now available for lesson review.'
+                : 'Skipping ahead is disabled during your first viewing. After reaching 95%, you may replay or skip through the video.'}
+            </Text>
+          </View>
+        </View>
+
+        {progress.videoCompleted ? (
           <>
             <View style={styles.videoCompletedBanner}>
               <Text style={styles.videoCompletedIcon}>✓</Text>
@@ -772,7 +800,7 @@ function StudentInterventionScreen({ assignment, onBackToInbox, session }: Stude
               </View>
             ) : null}
           </>
-        )}
+        ) : null}
         {chatError ? <Text style={styles.chatErrorText}>{chatError}</Text> : null}
       </ScrollView>
 

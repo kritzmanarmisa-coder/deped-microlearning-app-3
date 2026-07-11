@@ -224,7 +224,7 @@ This version changes an assigned intervention into a chat-style learning frame:
 2. The student must watch at least 95% of the video before the chat input unlocks.
 3. During the first viewing, seeking ahead is blocked. After the 95% requirement is reached, replay seeking is allowed.
 4. Uploaded/direct video files play inside the frame. YouTube and Vimeo links are embedded inside the frame rather than opening another page.
-5. After completion, the video is removed from the conversation view and the AI tutor conversation is shown.
+5. After completion, the video remains available at the top for replay and review while the AI tutor conversation appears below it.
 6. Video progress, completion, student questions, AI responses, and timestamps are saved to Supabase and restored when the intervention is reopened.
 
 Run `supabase/schema.sql` again. It adds:
@@ -246,10 +246,48 @@ From the project folder:
 npx supabase login
 npx supabase link --project-ref YOUR_PROJECT_REF
 npx supabase secrets set OPENAI_API_KEY=YOUR_OPENAI_API_KEY
-npx supabase secrets set OPENAI_MODEL=gpt-5.6-luna
+npx supabase secrets set OPENAI_MODEL=gpt-4.1-mini
 npx supabase functions deploy ai-tutor
 ```
 
-`OPENAI_MODEL` is optional. If omitted, the function uses `gpt-5.6-luna` as its cost-sensitive default.
+`OPENAI_MODEL` is optional. If omitted, the function uses `gpt-4.1-mini`. You may also set it to `gpt-5-mini` if your OpenAI API project has access.
 
 Do not place `OPENAI_API_KEY` in `.env` or any `EXPO_PUBLIC_` variable. The Expo app calls the authenticated Supabase Edge Function, and the function calls the OpenAI Responses API.
+
+
+## AI tutor and video stability repair
+
+This build includes the following repairs:
+
+- The app now validates and reads the actual Edge Function error response instead of showing only `Edge Function returned a non-2xx status code`.
+- The missing AI response variable in `studentChatService.ts` was fixed.
+- The student's message and the AI reply are saved together only after a successful AI response, preventing incomplete conversation rows.
+- The Edge Function now returns useful status codes and messages for missing API keys, invalid models, quota problems, and OpenAI API failures.
+- Direct web videos use a stable HTML5 video element rather than recreating the player during progress updates.
+- Native direct videos use one persistent `expo-video` player instance.
+- YouTube and Vimeo embeds retain a stable iframe/WebView source.
+- Supabase progress writes remain throttled, so playback is not interrupted by database writes.
+- The video remains visible after the 95% requirement is completed and can be replayed or seeked for review.
+
+After replacing the project, deploy the repaired Edge Function again:
+
+```bash
+npx supabase link --project-ref YOUR_PROJECT_REF
+npx supabase secrets set OPENAI_API_KEY=YOUR_OPENAI_API_KEY
+npx supabase secrets set OPENAI_MODEL=gpt-4.1-mini
+npx supabase functions deploy ai-tutor
+```
+
+Then restart Expo:
+
+```bash
+npx expo start -c
+```
+
+If the AI still fails, the app should now display the specific server error. You can also inspect it at:
+
+```text
+Supabase Dashboard -> Edge Functions -> ai-tutor -> Logs
+```
+
+For smoother uploaded-video playback, use MP4 files encoded with H.264 video and AAC audio. Large files still depend on the learner's connection and Supabase Storage bandwidth.

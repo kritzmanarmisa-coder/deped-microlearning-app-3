@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import React, { memo, useEffect, useMemo, useRef } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { VideoView, useVideoPlayer } from 'expo-video';
 import { WebView } from 'react-native-webview';
@@ -20,7 +20,8 @@ type TrackedVideoPlayerProps = {
 };
 
 const COMPLETION_PERCENTAGE = 95;
-const SEEK_TOLERANCE_SECONDS = 3;
+const SEEK_TOLERANCE_SECONDS = 4;
+const FORWARD_JUMP_TOLERANCE_SECONDS = 6;
 
 function getYouTubeId(uri: string) {
   const match = uri.match(/(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{6,})/i);
@@ -43,29 +44,29 @@ let completed=${alreadyCompleted ? 'true' : 'false'};
 let completionSent=completed;
 let player;
 function send(payload){window.ReactNativeWebView.postMessage(JSON.stringify(payload));}
+function report(){
+  if(!player || typeof player.getCurrentTime!=='function') return;
+  const current=Number(player.getCurrentTime()||0);
+  const duration=Number(player.getDuration()||0);
+  if(!completed && current>maxWatched+${SEEK_TOLERANCE_SECONDS}){
+    player.seekTo(maxWatched,true);
+    return;
+  }
+  if(current<=maxWatched+${SEEK_TOLERANCE_SECONDS}) maxWatched=Math.max(maxWatched,current);
+  const percentage=duration>0?Math.min(100,(maxWatched/duration)*100):0;
+  send({type:'progress',currentTime:current,duration:duration,highestWatched:maxWatched,percentage:percentage});
+  if(!completionSent && percentage>=${COMPLETION_PERCENTAGE}){
+    completed=true;completionSent=true;
+    send({type:'completed',currentTime:current,duration:duration,highestWatched:maxWatched,percentage:percentage});
+  }
+}
 function onYouTubeIframeAPIReady(){
   player=new YT.Player('player',{
     videoId:'${videoId}',
-    playerVars:{controls:1,playsinline:1,rel:0,modestbranding:1,disablekb:0},
-    events:{onReady:function(){if(initialMax>0){player.seekTo(initialMax,true);}},onStateChange:function(){}}
+    playerVars:{controls:1,playsinline:1,rel:0,modestbranding:1},
+    events:{onReady:function(){if(initialMax>0){player.seekTo(initialMax,true);}}}
   });
-  setInterval(function(){
-    if(!player || typeof player.getCurrentTime!=='function') return;
-    const current=Number(player.getCurrentTime()||0);
-    const duration=Number(player.getDuration()||0);
-    if(!completed && current>maxWatched+${SEEK_TOLERANCE_SECONDS}){
-      player.seekTo(maxWatched,true);
-      send({type:'seekBlocked',currentTime:maxWatched,duration:duration,highestWatched:maxWatched});
-      return;
-    }
-    if(current<=maxWatched+${SEEK_TOLERANCE_SECONDS}) maxWatched=Math.max(maxWatched,current);
-    const percentage=duration>0?Math.min(100,(maxWatched/duration)*100):0;
-    send({type:'progress',currentTime:current,duration:duration,highestWatched:maxWatched,percentage:percentage});
-    if(!completionSent && percentage>=${COMPLETION_PERCENTAGE}){
-      completed=true;completionSent=true;
-      send({type:'completed',currentTime:current,duration:duration,highestWatched:maxWatched,percentage:percentage});
-    }
-  },1000);
+  setInterval(report,1000);
 }
 </script><script src="https://www.youtube.com/iframe_api"></script></body></html>`;
 }
@@ -85,8 +86,7 @@ player.ready().then(function(){if(initialMax>0){player.setCurrentTime(initialMax
 player.on('timeupdate',function(data){
   const current=Number(data.seconds||0);const duration=Number(data.duration||0);
   if(!completed && current>maxWatched+${SEEK_TOLERANCE_SECONDS}){
-    player.setCurrentTime(maxWatched).catch(function(){});
-    send({type:'seekBlocked',currentTime:maxWatched,duration:duration,highestWatched:maxWatched});return;
+    player.setCurrentTime(maxWatched).catch(function(){});return;
   }
   if(current<=maxWatched+${SEEK_TOLERANCE_SECONDS}) maxWatched=Math.max(maxWatched,current);
   const percentage=duration>0?Math.min(100,(maxWatched/duration)*100):0;
@@ -96,11 +96,35 @@ player.on('timeupdate',function(data){
     send({type:'completed',currentTime:current,duration:duration,highestWatched:maxWatched,percentage:percentage});
   }
 });
-player.on('seeked',function(data){if(!completed && Number(data.seconds||0)>maxWatched+${SEEK_TOLERANCE_SECONDS}){player.setCurrentTime(maxWatched).catch(function(){});}});
+player.on('seeked',function(data){
+  if(!completed && Number(data.seconds||0)>maxWatched+${SEEK_TOLERANCE_SECONDS}){
+    player.setCurrentTime(maxWatched).catch(function(){});
+  }
+});
 </script></body></html>`;
 }
 
-function EmbeddedTrackedPlayer(props: TrackedVideoPlayerProps & { html: string }) {
+function EmbeddedTrackedPlayerComponent(
+  props: TrackedVideoPlayerProps & { kind: 'youtube' | 'vimeo'; videoId: string },
+) {
+  const initialHighestRef = useRef(Math.max(0, props.initialHighestWatched || 0));
+  const initialCompletedRef = useRef(props.alreadyCompleted);
+  const onProgressRef = useRef(props.onProgress);
+  const onCompletedRef = useRef(props.onCompleted);
+
+  useEffect(() => {
+    onProgressRef.current = props.onProgress;
+    onCompletedRef.current = props.onCompleted;
+  }, [props.onCompleted, props.onProgress]);
+
+  const html = useMemo(
+    () => props.kind === 'youtube'
+      ? buildYouTubeHtml(props.videoId, initialHighestRef.current, initialCompletedRef.current)
+      : buildVimeoHtml(props.videoId, initialHighestRef.current, initialCompletedRef.current),
+    [props.kind, props.videoId],
+  );
+  const source = useMemo(() => ({ html }), [html]);
+
   function handleMessage(raw: string) {
     try {
       const payload = JSON.parse(raw) as VideoProgressSnapshot & { type: string };
@@ -110,8 +134,8 @@ function EmbeddedTrackedPlayer(props: TrackedVideoPlayerProps & { html: string }
         highestWatched: Number(payload.highestWatched || 0),
         percentage: Number(payload.percentage || 0),
       };
-      if (payload.type === 'progress') props.onProgress(snapshot);
-      if (payload.type === 'completed') props.onCompleted(snapshot);
+      if (payload.type === 'progress') onProgressRef.current(snapshot);
+      if (payload.type === 'completed') onCompletedRef.current(snapshot);
     } catch {
       // Ignore malformed messages from the embedded player.
     }
@@ -121,28 +145,37 @@ function EmbeddedTrackedPlayer(props: TrackedVideoPlayerProps & { html: string }
     <WebView
       allowsFullscreenVideo
       javaScriptEnabled
-      mediaPlaybackRequiresUserAction={false}
+      mediaPlaybackRequiresUserAction
       onMessage={(event) => handleMessage(event.nativeEvent.data)}
       originWhitelist={['*']}
-      source={{ html: props.html }}
+      source={source}
       style={styles.video}
     />
   );
 }
 
-function DirectTrackedPlayer(props: TrackedVideoPlayerProps) {
-  const highestWatchedRef = useRef(Math.max(0, props.initialHighestWatched || 0));
+const EmbeddedTrackedPlayer = memo(EmbeddedTrackedPlayerComponent);
+
+function DirectTrackedPlayerComponent(props: TrackedVideoPlayerProps) {
+  const initialHighestRef = useRef(Math.max(0, props.initialHighestWatched || 0));
+  const highestWatchedRef = useRef(initialHighestRef.current);
   const completedRef = useRef(props.alreadyCompleted);
   const completionSentRef = useRef(props.alreadyCompleted);
   const durationRef = useRef(0);
+  const lastReportedAtRef = useRef(0);
+  const onProgressRef = useRef(props.onProgress);
+  const onCompletedRef = useRef(props.onCompleted);
+  const source = useMemo(() => ({ uri: props.uri }), [props.uri]);
 
-  const player = useVideoPlayer({ uri: props.uri }, (videoPlayer) => {
+  const player = useVideoPlayer(source, (videoPlayer) => {
     videoPlayer.loop = false;
-    videoPlayer.timeUpdateEventInterval = 1;
-    if (props.initialHighestWatched && props.initialHighestWatched > 0) {
-      videoPlayer.currentTime = props.initialHighestWatched;
-    }
+    videoPlayer.timeUpdateEventInterval = 0.75;
   });
+
+  useEffect(() => {
+    onProgressRef.current = props.onProgress;
+    onCompletedRef.current = props.onCompleted;
+  }, [props.onCompleted, props.onProgress]);
 
   useEffect(() => {
     completedRef.current = props.alreadyCompleted;
@@ -150,31 +183,48 @@ function DirectTrackedPlayer(props: TrackedVideoPlayerProps) {
   }, [props.alreadyCompleted]);
 
   useEffect(() => {
+    let initialPositionApplied = false;
+
     const sourceSubscription = player.addListener('sourceLoad', ({ duration }) => {
       durationRef.current = Number(duration || 0);
+      if (!initialPositionApplied && initialHighestRef.current > 0) {
+        initialPositionApplied = true;
+        player.currentTime = Math.min(initialHighestRef.current, Math.max(0, durationRef.current - 0.25));
+      }
     });
+
     const timeSubscription = player.addListener('timeUpdate', ({ currentTime }) => {
       const duration = durationRef.current || Number(player.duration || 0);
-      if (!completedRef.current && currentTime > highestWatchedRef.current + SEEK_TOLERANCE_SECONDS) {
+
+      // Native controls use requiresLinearPlayback. This larger fallback guard
+      // only corrects an obvious forward jump, avoiding repeated seek-backs
+      // that can cause flicker during normal buffering.
+      if (!completedRef.current && currentTime > highestWatchedRef.current + FORWARD_JUMP_TOLERANCE_SECONDS) {
         player.currentTime = highestWatchedRef.current;
         return;
       }
 
-      if (currentTime <= highestWatchedRef.current + SEEK_TOLERANCE_SECONDS) {
-        highestWatchedRef.current = Math.max(highestWatchedRef.current, currentTime);
-      }
-      const percentage = duration > 0 ? Math.min(100, (highestWatchedRef.current / duration) * 100) : 0;
+      highestWatchedRef.current = Math.max(highestWatchedRef.current, currentTime);
+      const percentage = duration > 0
+        ? Math.min(100, (highestWatchedRef.current / duration) * 100)
+        : 0;
       const snapshot = {
         currentTime,
         duration,
         highestWatched: highestWatchedRef.current,
         percentage,
       };
-      props.onProgress(snapshot);
+
+      const now = Date.now();
+      if (now - lastReportedAtRef.current >= 750) {
+        lastReportedAtRef.current = now;
+        onProgressRef.current(snapshot);
+      }
+
       if (!completionSentRef.current && percentage >= COMPLETION_PERCENTAGE) {
         completedRef.current = true;
         completionSentRef.current = true;
-        props.onCompleted(snapshot);
+        onCompletedRef.current(snapshot);
       }
     });
 
@@ -182,7 +232,7 @@ function DirectTrackedPlayer(props: TrackedVideoPlayerProps) {
       sourceSubscription.remove();
       timeSubscription.remove();
     };
-  }, [player, props.onCompleted, props.onProgress]);
+  }, [player]);
 
   return (
     <VideoView
@@ -196,7 +246,9 @@ function DirectTrackedPlayer(props: TrackedVideoPlayerProps) {
   );
 }
 
-export function TrackedVideoPlayer(props: TrackedVideoPlayerProps) {
+const DirectTrackedPlayer = memo(DirectTrackedPlayerComponent);
+
+function TrackedVideoPlayerComponent(props: TrackedVideoPlayerProps) {
   const youtubeId = useMemo(() => getYouTubeId(props.uri), [props.uri]);
   const vimeoId = useMemo(() => getVimeoId(props.uri), [props.uri]);
 
@@ -210,15 +262,17 @@ export function TrackedVideoPlayer(props: TrackedVideoPlayerProps) {
   }
 
   if (youtubeId) {
-    return <EmbeddedTrackedPlayer {...props} html={buildYouTubeHtml(youtubeId, props.initialHighestWatched || 0, props.alreadyCompleted)} />;
+    return <EmbeddedTrackedPlayer {...props} kind="youtube" videoId={youtubeId} />;
   }
 
   if (vimeoId) {
-    return <EmbeddedTrackedPlayer {...props} html={buildVimeoHtml(vimeoId, props.initialHighestWatched || 0, props.alreadyCompleted)} />;
+    return <EmbeddedTrackedPlayer {...props} kind="vimeo" videoId={vimeoId} />;
   }
 
   return <DirectTrackedPlayer {...props} />;
 }
+
+export const TrackedVideoPlayer = memo(TrackedVideoPlayerComponent);
 
 const styles = StyleSheet.create({
   video: {

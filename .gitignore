@@ -1,1 +1,9 @@
 node_modules
+.expo
+dist
+dist-test
+.env
+.env.local
+.env.*.local
+*.log
+.DS_Store
