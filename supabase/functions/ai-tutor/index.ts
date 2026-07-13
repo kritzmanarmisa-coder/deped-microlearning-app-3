@@ -18,7 +18,14 @@ type OpenAiErrorBody = {
   error?: { message?: string; code?: string | null; type?: string | null };
 };
 
-const TUTOR_PROMPT_VERSION = 'buluhaton-tutor-v2.0';
+type OpenAiRequestError = Error & {
+  status?: number;
+  code?: string | null;
+  type?: string | null;
+  requestId?: string | null;
+};
+
+const TUTOR_PROMPT_VERSION = 'buluhaton-tutor-v2.1-hiligaynon';
 const MAX_TUTOR_WORDS = 200;
 const ANSWER_PATTERN: ChoiceLabel[] = ['B', 'D', 'A', 'C', 'C', 'A', 'D', 'B', 'A', 'C', 'B', 'D', 'D', 'B', 'C'];
 
@@ -46,20 +53,39 @@ function limitWords(text: string, maxWords = MAX_TUTOR_WORDS) {
   return `${words.slice(0, maxWords).join(' ').replace(/[,:;\-]+$/, '')}…`;
 }
 
-function friendlyOpenAiError(status: number, body: OpenAiErrorBody): string {
+function friendlyOpenAiError(status: number, body: OpenAiErrorBody, requestId?: string | null): string {
   const original = body?.error?.message?.trim();
-  if (status === 401) return 'The OpenAI API key configured in Supabase is invalid.';
-  if (status === 429) return original || 'The OpenAI API has no available quota or is temporarily rate-limited.';
-  if (body?.error?.code === 'model_not_found') return 'The configured OpenAI model is unavailable. Update OPENAI_MODEL and redeploy.';
-  return original || `OpenAI returned HTTP ${status}.`;
+  const requestSuffix = requestId ? ` Request ID: ${requestId}` : '';
+  if (status === 401) return `The OpenAI API key configured in Supabase is invalid.${requestSuffix}`;
+  if (status === 429) return `${original || 'The OpenAI API has no available quota or is temporarily rate-limited.'}${requestSuffix}`;
+  if (body?.error?.code === 'model_not_found') return `The configured OpenAI model is unavailable. Update OPENAI_MODEL and redeploy.${requestSuffix}`;
+  if (status >= 500) return `The AI service had a temporary processing problem. Please try again.${requestSuffix}`;
+  return `${original || `OpenAI returned HTTP ${status}.`}${requestSuffix}`;
+}
+
+function normalizeLanguage(value: unknown): 'english' | 'hiligaynon' | 'mixed' {
+  const language = String(value || 'english').trim().toLowerCase();
+  if (['hiligaynon', 'ilonggo', 'hil', 'hiligaynon (ilonggo)'].includes(language)) return 'hiligaynon';
+  if (['mixed', 'mix', 'english-hiligaynon', 'hiligaynon-english'].includes(language)) return 'mixed';
+  return 'english';
+}
+
+function normalizeUnicodeText(value: unknown, maxLength = 4000): string {
+  return String(value ?? '')
+    .normalize('NFC')
+    .replace(/\u0000/g, '')
+    .replace(/[\u0001-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, ' ')
+    .replace(/[ \t]{3,}/g, '  ')
+    .trim()
+    .slice(0, maxLength);
 }
 
 function languageInstruction(language: string) {
-  if (language === 'hiligaynon') {
-    return 'Respond mainly in natural Hiligaynon (Ilonggo), but retain important academic and curriculum terms in English.';
+  if (normalizeLanguage(language) === 'hiligaynon') {
+    return `The learner may write entirely in Hiligaynon (Ilonggo). Understand the message directly without requiring an English translation. Reply in clear, natural, respectful Hiligaynon. Keep important academic and curriculum terms in English when translating them could reduce accuracy. Avoid overly deep or uncommon Hiligaynon words when a simpler expression is clearer.`;
   }
-  if (language === 'mixed') {
-    return 'Respond in a natural mix of English and Hiligaynon (Ilonggo), while retaining important academic terms in English.';
+  if (normalizeLanguage(language) === 'mixed') {
+    return 'Respond in a natural mix of English and Hiligaynon (Ilonggo), while retaining important academic terms in English. Understand messages even when the learner switches languages within one sentence.';
   }
   return 'Respond in clear, age-appropriate English.';
 }
@@ -111,25 +137,87 @@ Prompt version: ${TUTOR_PROMPT_VERSION}
 `.trim();
 }
 
-async function callResponsesApi(apiKey: string, model: string, body: Record<string, unknown>) {
-  const response = await fetch('https://api.openai.com/v1/responses', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model, ...body }),
-  });
-  const raw = await response.text();
-  let parsed: any = {};
-  try { parsed = raw ? JSON.parse(raw) : {}; } catch { parsed = { raw }; }
-  if (!response.ok) {
-    console.error('OpenAI API request failed:', { status: response.status, model, response: parsed });
-    const typed = parsed as OpenAiErrorBody;
-    throw Object.assign(new Error(friendlyOpenAiError(response.status, typed)), {
-      status: response.status,
-      code: typed?.error?.code,
-      type: typed?.error?.type,
-    });
+function sleep(milliseconds: number) {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+function shouldRetryOpenAi(status: number, body: OpenAiErrorBody) {
+  if ([408, 409, 500, 502, 503, 504].includes(status)) return true;
+  if (status === 429) return body?.error?.code !== 'insufficient_quota';
+  return false;
+}
+
+async function callResponsesApi(
+  apiKey: string,
+  model: string,
+  body: Record<string, unknown>,
+  options: { maxAttempts?: number; operation?: string } = {},
+) {
+  const maxAttempts = Math.max(1, options.maxAttempts ?? 3);
+  let lastError: OpenAiRequestError | undefined;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const response = await fetch('https://api.openai.com/v1/responses', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model, ...body }),
+      });
+      const requestId = response.headers.get('x-request-id');
+      const raw = await response.text();
+      let parsed: any = {};
+      try { parsed = raw ? JSON.parse(raw) : {}; } catch { parsed = { raw }; }
+
+      if (response.ok) return parsed;
+
+      const typed = parsed as OpenAiErrorBody;
+      const error = Object.assign(
+        new Error(friendlyOpenAiError(response.status, typed, requestId)),
+        {
+          status: response.status,
+          code: typed?.error?.code,
+          type: typed?.error?.type,
+          requestId,
+        },
+      ) as OpenAiRequestError;
+      lastError = error;
+      console.error('OpenAI API request failed:', {
+        operation: options.operation || 'responses',
+        attempt,
+        maxAttempts,
+        status: response.status,
+        model,
+        requestId,
+        response: parsed,
+      });
+
+      if (!shouldRetryOpenAi(response.status, typed) || attempt >= maxAttempts) throw error;
+      await sleep(700 * (2 ** (attempt - 1)) + Math.floor(Math.random() * 250));
+    } catch (error: any) {
+      if (error?.status) throw error;
+      lastError = Object.assign(
+        new Error('Unable to reach the OpenAI service. Please try again.'),
+        { status: 503, code: 'openai_network_error', type: 'network_error' },
+      ) as OpenAiRequestError;
+      console.error('OpenAI network request failed:', {
+        operation: options.operation || 'responses',
+        attempt,
+        maxAttempts,
+        error,
+      });
+      if (attempt >= maxAttempts) throw lastError;
+      await sleep(700 * (2 ** (attempt - 1)) + Math.floor(Math.random() * 250));
+    }
   }
-  return parsed;
+
+  throw lastError || new Error('The OpenAI request failed.');
+}
+
+function compactTutorInstructions(input: { topic: string; competency: string; description: string; language: string }) {
+  return `You are Buluhaton AI, a patient Senior High School tutor. ${languageInstruction(input.language)} Stay within the lesson topic and competency. Give a short but complete explanation, respectfully correct misconceptions, provide one useful hint or example, and ask one focused follow-up question. Do not exceed ${MAX_TUTOR_WORDS} words.
+Topic: ${input.topic}
+Competency: ${input.competency || 'Not specified'}
+Teacher description: ${input.description || 'Not specified'}`;
 }
 
 function safeJsonParse(value: string) {
@@ -162,10 +250,10 @@ function rebalanceAnswers(items: GeneratedItem[]) {
 }
 
 async function generateAssessment(apiKey: string, model: string, body: any) {
-  const topic = String(body.topic || '').trim();
-  const competency = String(body.competency || '').trim();
-  const description = String(body.description || '').trim();
-  const language = String(body.language || 'english');
+  const topic = normalizeUnicodeText(body.topic, 500);
+  const competency = normalizeUnicodeText(body.competency, 1000);
+  const description = normalizeUnicodeText(body.description, 3000);
+  const language = normalizeLanguage(body.language);
   const previousQuestions = Array.isArray(body.previousQuestions) ? body.previousQuestions.map(String).slice(-60) : [];
 
   const response = await callResponsesApi(apiKey, model, {
@@ -284,10 +372,10 @@ Deno.serve(async (request) => {
     let body: any;
     try { body = await request.json(); } catch { return jsonResponse({ error: 'The AI tutor request body must be valid JSON.' }, 400); }
     const action = String(body.action || 'chat');
-    const topic = String(body.topic || '').trim();
-    const competency = String(body.competency || '').trim();
-    const description = String(body.description || '').trim();
-    const language = String(body.language || 'english');
+    const topic = normalizeUnicodeText(body.topic, 500);
+    const competency = normalizeUnicodeText(body.competency, 1000);
+    const description = normalizeUnicodeText(body.description, 3000);
+    const language = normalizeLanguage(body.language);
     if (!topic) return jsonResponse({ error: 'The lesson topic is required.' }, 400);
 
     if (action === 'generate_assessment') {
@@ -316,21 +404,49 @@ Deno.serve(async (request) => {
     const messages = (Array.isArray(body.messages) ? body.messages : []) as InputMessage[];
     const normalizedMessages = messages
       .filter((message) => message && (message.role === 'student' || message.role === 'assistant'))
-      .map((message) => ({ role: message.role === 'student' ? 'user' : 'assistant', content: String(message.content || '').trim().slice(0, 4000) }))
+      .map((message) => ({
+        role: message.role === 'student' ? 'user' as const : 'assistant' as const,
+        content: normalizeUnicodeText(message.content, 4000),
+      }))
       .filter((message) => message.content.length > 0)
-      .slice(-20);
+      .slice(-16);
     if (normalizedMessages.length === 0) return jsonResponse({ error: 'At least one conversation message is required.' }, 400);
 
-    const response = await callResponsesApi(apiKey, model, {
-      instructions: tutorInstructions({ topic, competency, description, language, stage: String(body.stage || 'questions') }),
-      input: normalizedMessages,
-      max_output_tokens: 450,
-    });
+    let response: any;
+    try {
+      response = await callResponsesApi(apiKey, model, {
+        instructions: tutorInstructions({ topic, competency, description, language, stage: normalizeUnicodeText(body.stage || 'questions', 80) }),
+        input: normalizedMessages,
+        max_output_tokens: 420,
+      }, { maxAttempts: 3, operation: `chat-${language}` });
+    } catch (primaryError: any) {
+      const canUseCompactFallback = Number(primaryError?.status || 0) >= 500 || primaryError?.code === 'openai_network_error';
+      if (!canUseCompactFallback) throw primaryError;
+
+      const fallbackModel = Deno.env.get('OPENAI_FALLBACK_MODEL')?.trim() || 'gpt-4.1-mini';
+      const compactConversation = normalizedMessages
+        .slice(-8)
+        .map((message) => `${message.role === 'user' ? 'Learner' : 'Tutor'}: ${message.content}`)
+        .join('\n');
+      console.warn('Retrying chat with compact multilingual fallback:', {
+        language,
+        primaryStatus: primaryError?.status,
+        primaryRequestId: primaryError?.requestId,
+        fallbackModel,
+      });
+      response = await callResponsesApi(apiKey, fallbackModel, {
+        instructions: compactTutorInstructions({ topic, competency, description, language }),
+        input: `Continue this lesson conversation and respond to the learner's latest message. The learner may use pure Hiligaynon.
+
+${compactConversation}`,
+        max_output_tokens: 360,
+      }, { maxAttempts: 2, operation: `compact-chat-${language}` });
+    }
     const answer = limitWords(extractOutputText(response));
     if (!answer) return jsonResponse({ error: 'OpenAI returned no tutor response.' }, 502);
 
     const latestStudentText = [...normalizedMessages].reverse().find((message) => message.role === 'user')?.content || '';
-    const wantsImage = /\b(image|picture|illustration|visual diagram|actual diagram|draw|show me a diagram)\b/i.test(latestStudentText);
+    const wantsImage = /\b(image|picture|illustration|visual diagram|actual diagram|draw|show me a diagram|hulagway|laragway|drowing|diagram|tsart)\b/i.test(latestStudentText);
     let imageUrl: string | undefined;
     if (wantsImage) {
       imageUrl = await generateAndStoreImage(apiKey, `Create a clear, safe, curriculum-aligned educational visual for Senior High School learners about ${topic}. Learning competency: ${competency}. Student request: ${latestStudentText}. Use readable labels, simple composition, and no unnecessary decoration.`);
@@ -343,6 +459,7 @@ Deno.serve(async (request) => {
       error: error instanceof Error ? error.message : 'Unknown AI tutor error.',
       code: error?.code || 'unhandled_edge_function_error',
       type: error?.type || null,
+      requestId: error?.requestId || null,
     }, Number(error?.status) || 500);
   }
 });

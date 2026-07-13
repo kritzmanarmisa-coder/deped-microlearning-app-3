@@ -400,3 +400,19 @@ npx expo start -c
 
 - `npm run typecheck`
 - Expo web export
+
+
+## Hiligaynon AI tutor reliability update
+
+The AI tutor Edge Function now normalizes Unicode input, accepts pure Hiligaynon/Ilonggo messages, retries temporary OpenAI processing errors with exponential backoff, and uses a compact multilingual fallback request when a normal chat request encounters a temporary server error.
+
+After updating this project, redeploy the function:
+
+```powershell
+npx supabase link --project-ref YOUR_PROJECT_REF
+npx supabase secrets set OPENAI_MODEL="gpt-4.1-mini"
+npx supabase secrets set OPENAI_FALLBACK_MODEL="gpt-4.1-mini"
+npx supabase functions deploy ai-tutor
+```
+
+Then restart Expo with `npx expo start -c`.

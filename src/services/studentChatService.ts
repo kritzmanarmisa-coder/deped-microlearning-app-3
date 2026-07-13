@@ -121,6 +121,14 @@ function ensureProfileId(session: StudentSession) {
   return session.profileId;
 }
 
+function normalizeLearnerMessage(value: string): string {
+  return value
+    .normalize('NFC')
+    .replace(/\u0000/g, '')
+    .replace(/[\u0001-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, ' ')
+    .trim();
+}
+
 function toMessage(row: any): TutorMessage {
   return {
     id: row.id,
@@ -435,7 +443,7 @@ export async function sendMessageToTutor(
 ): Promise<{ studentMessage: TutorMessage; assistantMessage: TutorMessage }> {
   const client = requireSupabase();
   const profileId = ensureProfileId(session);
-  const trimmed = content.trim();
+  const trimmed = normalizeLearnerMessage(content);
   if (!trimmed) throw new Error('Type a question before sending.');
   if (trimmed.length > 2000) throw new Error('Please keep the question under 2,000 characters.');
   if (tutorSession.completed) throw new Error('This intervention is already completed and is now read-only.');
@@ -543,7 +551,7 @@ export async function startAssessment(
       attempt_number: nextAttemptNumber,
       status: 'in_progress',
       total_items: 15,
-      prompt_version: 'buluhaton-tutor-v2.0',
+      prompt_version: 'buluhaton-tutor-v2.1-hiligaynon',
     })
     .select('id, attempt_number, status')
     .single();
