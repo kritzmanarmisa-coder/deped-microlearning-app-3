@@ -320,9 +320,20 @@ export async function deleteClassRecord(classId: string): Promise<void> {
   }
 }
 
+export type PerformanceFeedbackRecord = {
+  overallPerformance: string;
+  demonstratedStrengths: string[];
+  skillsNeedingImprovement: string[];
+  commonMisconceptions: string[];
+  recommendedEnrichment: string[];
+  suggestedTeacherIntervention: string;
+  createdAt?: string;
+};
+
 export type ClassLearningResult = {
   studentRecordId: string;
   profileId?: string;
+  email?: string;
   lrn: string;
   learnerName: string;
   numberOfTakes: number;
@@ -330,7 +341,25 @@ export type ClassLearningResult = {
   percentage?: number;
   rating: string;
   remarks: 'Completed' | 'In-progress';
-  conversation: Array<{ speaker: string; text: string }>;
+  conversation: Array<{ speaker: string; text: string; createdAt: string; messageType: string }>;
+  performanceFeedback?: PerformanceFeedbackRecord;
+};
+
+export type ClassDetailAnalytics = {
+  totalLearners: number;
+  learnersWithActivity: number;
+  completionRate: number;
+  videoCompletionRate: number;
+  averageAssessmentScore: number;
+  totalAssessmentAttempts: number;
+  totalAiQuestions: number;
+  masteryDistribution: {
+    mastered: number;
+    veryProficient: number;
+    proficient: number;
+    inProgress: number;
+  };
+  commonSkillGaps: Array<{ skill: string; count: number }>;
 };
 
 export type AdminLearningAnalytics = {
@@ -367,7 +396,12 @@ export async function getClassLearningResults(classId: string): Promise<ClassLea
   if (studentError) throw new Error(studentError.message || 'Unable to load class learners.');
 
   const profileIds = (studentRows ?? []).map((row: any) => row.profile_id).filter(Boolean);
-  const [{ data: sessionRows, error: sessionError }, { data: attemptRows, error: attemptError }, { data: messageRows, error: messageError }] = await Promise.all([
+  const [
+    { data: sessionRows, error: sessionError },
+    { data: attemptRows, error: attemptError },
+    { data: messageRows, error: messageError },
+    { data: feedbackRows, error: feedbackError },
+  ] = await Promise.all([
     profileIds.length > 0
       ? client.from('student_tutor_sessions').select('profile_id, completed, mastery_score, assessment_attempt_count').eq('class_id', classId).in('profile_id', profileIds)
       : Promise.resolve({ data: [], error: null } as any),
@@ -375,13 +409,17 @@ export async function getClassLearningResults(classId: string): Promise<ClassLea
       ? client.from('assessment_attempts').select('profile_id, attempt_number, score, percentage, status, completed_at').eq('class_id', classId).in('profile_id', profileIds).order('attempt_number', { ascending: true })
       : Promise.resolve({ data: [], error: null } as any),
     profileIds.length > 0
-      ? client.from('ai_conversation_messages').select('profile_id, role, content, created_at').eq('class_id', classId).in('profile_id', profileIds).order('created_at', { ascending: true })
+      ? client.from('ai_conversation_messages').select('profile_id, role, content, message_type, created_at').eq('class_id', classId).in('profile_id', profileIds).order('created_at', { ascending: true })
+      : Promise.resolve({ data: [], error: null } as any),
+    profileIds.length > 0
+      ? client.from('student_performance_feedback').select('profile_id, overall_performance, demonstrated_strengths, skills_needing_improvement, common_misconceptions, recommended_enrichment, suggested_teacher_intervention, created_at').eq('class_id', classId).in('profile_id', profileIds).order('created_at', { ascending: true })
       : Promise.resolve({ data: [], error: null } as any),
   ]);
 
   if (sessionError) throw new Error(sessionError.message || 'Unable to load learner mastery status.');
   if (attemptError) throw new Error(attemptError.message || 'Unable to load assessment attempts.');
   if (messageError) throw new Error(messageError.message || 'Unable to load AI conversations.');
+  if (feedbackError) throw new Error(feedbackError.message || 'Unable to load AI performance feedback.');
 
   const sessionMap = new Map((sessionRows ?? []).map((row: any) => [row.profile_id, row]));
   const attemptsByProfile = new Map<string, any[]>();
@@ -396,6 +434,10 @@ export async function getClassLearningResults(classId: string): Promise<ClassLea
     list.push(row);
     messagesByProfile.set((row as any).profile_id, list);
   }
+  const feedbackByProfile = new Map<string, any>();
+  for (const row of feedbackRows ?? []) {
+    feedbackByProfile.set((row as any).profile_id, row);
+  }
 
   return (studentRows ?? []).map((student: any) => {
     const profileId = student.profile_id || undefined;
@@ -405,15 +447,30 @@ export async function getClassLearningResults(classId: string): Promise<ClassLea
     const tutorSession = profileId ? sessionMap.get(profileId) as any : undefined;
     const score = latestAttempt?.score == null ? undefined : Number(latestAttempt.score);
     const conversation = profileId
-      ? (messagesByProfile.get(profileId) || []).map((message) => ({
-          speaker: message.role === 'assistant' ? 'AI Tutor' : student.full_name,
-          text: message.content,
-        }))
+      ? (messagesByProfile.get(profileId) || [])
+          .filter((message) => message.message_type !== 'assessment')
+          .map((message) => ({
+            speaker: message.role === 'assistant' ? 'AI Tutor' : student.full_name,
+            text: message.content,
+            createdAt: message.created_at,
+            messageType: message.message_type || 'text',
+          }))
       : [];
+    const feedbackRow = profileId ? feedbackByProfile.get(profileId) : undefined;
+    const performanceFeedback = feedbackRow ? {
+      overallPerformance: feedbackRow.overall_performance,
+      demonstratedStrengths: Array.isArray(feedbackRow.demonstrated_strengths) ? feedbackRow.demonstrated_strengths.map(String) : [],
+      skillsNeedingImprovement: Array.isArray(feedbackRow.skills_needing_improvement) ? feedbackRow.skills_needing_improvement.map(String) : [],
+      commonMisconceptions: Array.isArray(feedbackRow.common_misconceptions) ? feedbackRow.common_misconceptions.map(String) : [],
+      recommendedEnrichment: Array.isArray(feedbackRow.recommended_enrichment) ? feedbackRow.recommended_enrichment.map(String) : [],
+      suggestedTeacherIntervention: feedbackRow.suggested_teacher_intervention,
+      createdAt: feedbackRow.created_at,
+    } : undefined;
 
     return {
       studentRecordId: student.id,
       profileId,
+      email: student.email || undefined,
       lrn: student.student_code || student.email || 'Not assigned',
       learnerName: student.full_name,
       numberOfTakes: attempts.length,
@@ -422,8 +479,76 @@ export async function getClassLearningResults(classId: string): Promise<ClassLea
       rating: ratingLabel(score),
       remarks: tutorSession?.completed ? 'Completed' : 'In-progress',
       conversation,
+      performanceFeedback,
     };
   });
+}
+
+export async function getClassDetailAnalytics(classId: string): Promise<ClassDetailAnalytics> {
+  const client = requireSupabase();
+  const { data: membershipRows, error: membershipError } = await client
+    .from('class_students')
+    .select('student_id')
+    .eq('class_id', classId);
+  if (membershipError) throw new Error(membershipError.message || 'Unable to load class membership analytics.');
+
+  const totalLearners = (membershipRows ?? []).length;
+  const [
+    { data: sessions, error: sessionError },
+    { data: attempts, error: attemptError },
+    { data: progressRows, error: progressError },
+    { data: questionRows, error: questionError },
+  ] = await Promise.all([
+    client.from('student_tutor_sessions').select('profile_id, completed, mastery_score, skill_gaps').eq('class_id', classId),
+    client.from('assessment_attempts').select('profile_id, attempt_number, percentage, score, skill_gaps, completed_at').eq('class_id', classId).not('score', 'is', null).order('attempt_number', { ascending: true }),
+    client.from('student_intervention_progress').select('profile_id, video_completed, progress_percent').eq('class_id', classId),
+    client.from('ai_conversation_messages').select('id').eq('class_id', classId).eq('role', 'student').neq('message_type', 'assessment'),
+  ]);
+  if (sessionError) throw new Error(sessionError.message || 'Unable to load class mastery analytics.');
+  if (attemptError) throw new Error(attemptError.message || 'Unable to load class assessment analytics.');
+  if (progressError) throw new Error(progressError.message || 'Unable to load video analytics.');
+  if (questionError) throw new Error(questionError.message || 'Unable to load AI-question analytics.');
+
+  const latestAttemptByProfile = new Map<string, any>();
+  for (const attempt of attempts ?? []) latestAttemptByProfile.set((attempt as any).profile_id, attempt);
+  const latestAttempts = Array.from(latestAttemptByProfile.values());
+  const percentages = latestAttempts.map((attempt) => Number(attempt.percentage || 0));
+  const completedLearners = (sessions ?? []).filter((row: any) => row.completed).length;
+  const videoCompleted = (progressRows ?? []).filter((row: any) => row.video_completed).length;
+  const activeProfileIds = new Set<string>();
+  for (const row of sessions ?? []) activeProfileIds.add((row as any).profile_id);
+  for (const row of progressRows ?? []) activeProfileIds.add((row as any).profile_id);
+  for (const row of attempts ?? []) activeProfileIds.add((row as any).profile_id);
+
+  const distribution = { mastered: 0, veryProficient: 0, proficient: 0, inProgress: 0 };
+  for (const percentage of percentages) {
+    if (percentage >= 96) distribution.mastered += 1;
+    else if (percentage >= 90) distribution.veryProficient += 1;
+    else if (percentage >= 85) distribution.proficient += 1;
+    else distribution.inProgress += 1;
+  }
+  distribution.inProgress += Math.max(0, totalLearners - percentages.length);
+
+  const skillCounts = new Map<string, number>();
+  for (const row of sessions ?? []) {
+    const gaps = Array.isArray((row as any).skill_gaps) ? (row as any).skill_gaps : [];
+    for (const skill of gaps.map(String).filter(Boolean)) skillCounts.set(skill, (skillCounts.get(skill) || 0) + 1);
+  }
+
+  return {
+    totalLearners,
+    learnersWithActivity: activeProfileIds.size,
+    completionRate: totalLearners ? Math.round((completedLearners / totalLearners) * 100) : 0,
+    videoCompletionRate: totalLearners ? Math.round((videoCompleted / totalLearners) * 100) : 0,
+    averageAssessmentScore: percentages.length ? Math.round(percentages.reduce((sum, value) => sum + value, 0) / percentages.length) : 0,
+    totalAssessmentAttempts: (attempts ?? []).length,
+    totalAiQuestions: (questionRows ?? []).length,
+    masteryDistribution: distribution,
+    commonSkillGaps: Array.from(skillCounts.entries())
+      .map(([skill, count]) => ({ skill, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 6),
+  };
 }
 
 export async function getAdminLearningAnalytics(): Promise<AdminLearningAnalytics> {

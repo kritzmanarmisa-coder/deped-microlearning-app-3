@@ -23,6 +23,7 @@ import {
   deleteClassRecord,
   deleteStudentRecord,
   getAdminLearningAnalytics,
+  getClassDetailAnalytics,
   getAdminProfile,
   getClassLearningResults,
   getClassRecords,
@@ -420,7 +421,6 @@ export function AdminHomeScreen({ session, onLogout }: AdminHomeScreenProps) {
           session={session}
           subjects={subjects}
           onCreateIntervention={openCreateIntervention}
-          onOpenAnalytics={() => openPage('analytics')}
           onOpenInterventions={() => openPage('yourInterventions')}
         />
       ) : activePage === 'createIntervention' ? (
@@ -551,10 +551,9 @@ type AdminDashboardProps = {
   subjects: Subject[];
   onCreateIntervention: () => void;
   onOpenInterventions: () => void;
-  onOpenAnalytics: () => void;
 };
 
-function AdminDashboard({ interventions, profile, subjects, onCreateIntervention, onOpenInterventions, onOpenAnalytics }: AdminDashboardProps) {
+function AdminDashboard({ interventions, profile, subjects, onCreateIntervention, onOpenInterventions }: AdminDashboardProps) {
   const adminModules = [
     {
       title: 'Create Interventions',
@@ -567,12 +566,6 @@ function AdminDashboard({ interventions, profile, subjects, onCreateIntervention
       description: 'Review, edit, delete, and open the interventions you have created.',
       badge: `${subjects.length} subjects · ${interventions.length} saved`,
       onPress: onOpenInterventions,
-    },
-    {
-      title: 'Analytics',
-      description: 'Prepare a summary view for future video completion, learner questions, and mock exam scores.',
-      badge: 'Prepared',
-      onPress: onOpenAnalytics,
     },
   ];
 
@@ -1924,6 +1917,30 @@ type ClassDetailsScreenProps = {
 
 function ClassDetailsScreen({ classRecord, interventions, onBack, onBackToDashboard }: ClassDetailsScreenProps) {
   const intervention = getClassIntervention(classRecord, interventions);
+  const [analytics, setAnalytics] = useState<Awaited<ReturnType<typeof getClassDetailAnalytics>> | null>(null);
+  const [isLoadingAnalytics, setIsLoadingAnalytics] = useState(true);
+  const [analyticsError, setAnalyticsError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    setIsLoadingAnalytics(true);
+    setAnalyticsError('');
+    getClassDetailAnalytics(classRecord.id)
+      .then((data) => {
+        if (active) setAnalytics(data);
+      })
+      .catch((error) => {
+        if (active) setAnalyticsError(error instanceof Error ? error.message : 'Unable to load class analytics.');
+      })
+      .finally(() => {
+        if (active) setIsLoadingAnalytics(false);
+      });
+    return () => { active = false; };
+  }, [classRecord.id]);
+
+  const distributionTotal = analytics
+    ? Object.values(analytics.masteryDistribution).reduce((sum, value) => sum + value, 0)
+    : 0;
 
   return (
     <>
@@ -1931,13 +1948,55 @@ function ClassDetailsScreen({ classRecord, interventions, onBack, onBackToDashbo
         eyebrow="Class Details"
         onBackToDashboard={onBackToDashboard}
         title={classRecord.section}
-        subtitle="Only the core class details are shown here as requested."
+        subtitle="Review the class information and live learner analytics for this intervention."
       />
 
-      <InfoCard title="Class Details" description="This card is opened from the My Classes dashboard.">
+      <InfoCard title="Class Details" description="Core class information for the currently selected school year.">
         <InfoRow label="Section" value={classRecord.section} />
         <InfoRow label="Topic" value={intervention?.topic ?? classRecord.interventionTopic} />
         <InfoRow label="Date Created" value={new Date(classRecord.createdAt).toLocaleString()} />
+      </InfoCard>
+
+      <InfoCard title="Intervention Analytics" description="These visuals use actual video, assessment, mastery, and AI-conversation records saved in Supabase.">
+        {isLoadingAnalytics ? <ActivityIndicator size="small" /> : null}
+        {analyticsError ? <Text style={styles.emptyText}>{analyticsError}</Text> : null}
+        {!isLoadingAnalytics && !analyticsError && analytics ? (
+          analytics.totalLearners === 0 || analytics.learnersWithActivity === 0 ? (
+            <Text style={styles.emptyText}>No data available yet. Analytics will appear after assigned learners begin the intervention.</Text>
+          ) : (
+            <>
+              <View style={styles.analyticsRingRow}>
+                <AnalyticsRing label="Intervention Completion" value={analytics.completionRate} />
+                <AnalyticsRing label="Video Completion" value={analytics.videoCompletionRate} />
+                <AnalyticsRing label="Average Rating" value={analytics.averageAssessmentScore} />
+              </View>
+
+              <View style={styles.analyticsMetricGrid}>
+                <AnalyticsMetricCard label="Assigned Learners" value={String(analytics.totalLearners)} />
+                <AnalyticsMetricCard label="Learners with Activity" value={String(analytics.learnersWithActivity)} />
+                <AnalyticsMetricCard label="Assessment Attempts" value={String(analytics.totalAssessmentAttempts)} />
+                <AnalyticsMetricCard label="AI Questions Asked" value={String(analytics.totalAiQuestions)} />
+              </View>
+
+              <View style={styles.analyticsSection}>
+                <Text style={styles.analyticsSectionTitle}>Mastery Distribution</Text>
+                <AnalyticsBar label="Mastered" count={analytics.masteryDistribution.mastered} total={distributionTotal} />
+                <AnalyticsBar label="Very Proficient" count={analytics.masteryDistribution.veryProficient} total={distributionTotal} />
+                <AnalyticsBar label="Proficient" count={analytics.masteryDistribution.proficient} total={distributionTotal} />
+                <AnalyticsBar label="In-progress" count={analytics.masteryDistribution.inProgress} total={distributionTotal} />
+              </View>
+
+              <View style={styles.analyticsSection}>
+                <Text style={styles.analyticsSectionTitle}>Most Common Skills Needing Support</Text>
+                {analytics.commonSkillGaps.length === 0 ? (
+                  <Text style={styles.emptyText}>No skill gaps have been recorded yet.</Text>
+                ) : analytics.commonSkillGaps.map((item) => (
+                  <AnalyticsBar key={item.skill} label={item.skill} count={item.count} total={analytics.totalLearners} />
+                ))}
+              </View>
+            </>
+          )
+        ) : null}
       </InfoCard>
 
       <View style={styles.bottomActionBar}>
@@ -1950,13 +2009,59 @@ function ClassDetailsScreen({ classRecord, interventions, onBack, onBackToDashbo
   );
 }
 
+function AnalyticsRing({ label, value }: { label: string; value: number }) {
+  return (
+    <View style={styles.analyticsRingCard}>
+      <View style={styles.analyticsRing}>
+        <Text style={styles.analyticsRingValue}>{Math.max(0, Math.min(100, value))}%</Text>
+      </View>
+      <Text style={styles.analyticsRingLabel}>{label}</Text>
+    </View>
+  );
+}
+
+function AnalyticsMetricCard({ label, value }: { label: string; value: string }) {
+  return (
+    <View style={styles.analyticsMetricCard}>
+      <Text style={styles.analyticsMetricValue}>{value}</Text>
+      <Text style={styles.analyticsMetricLabel}>{label}</Text>
+    </View>
+  );
+}
+
+function AnalyticsBar({ label, count, total }: { label: string; count: number; total: number }) {
+  const percentage = total > 0 ? Math.round((count / total) * 100) : 0;
+  return (
+    <View style={styles.analyticsBarBlock}>
+      <View style={styles.analyticsBarLabelRow}>
+        <Text style={styles.analyticsBarLabel}>{label}</Text>
+        <Text style={styles.analyticsBarCount}>{count} · {percentage}%</Text>
+      </View>
+      <View style={styles.analyticsBarTrack}>
+        <View style={[styles.analyticsBarFill, { width: `${Math.max(3, percentage)}%` }]} />
+      </View>
+    </View>
+  );
+}
+
 type LearnerSummaryRow = {
-  conversation: Array<{ speaker: string; text: string }>;
+  conversation: Array<{ speaker: string; text: string; createdAt: string; messageType: string }>;
+  email?: string;
   lrn: string;
   learnerName: string;
   numberOfTakes: number;
+  percentage?: number;
   rating: string;
   remarks: 'Completed' | 'In-progress';
+  performanceFeedback?: {
+    overallPerformance: string;
+    demonstratedStrengths: string[];
+    skillsNeedingImprovement: string[];
+    commonMisconceptions: string[];
+    recommendedEnrichment: string[];
+    suggestedTeacherIntervention: string;
+    createdAt?: string;
+  };
 };
 
 type ClassDownloadScreenProps = SchoolYearPageProps & {
@@ -1982,11 +2087,14 @@ function ClassDownloadScreen({ classRecord, interventions, schoolYear, onBackToD
         if (!active) return;
         setSummaryRows(rows.map((row) => ({
           conversation: row.conversation,
+          email: row.email,
           lrn: row.lrn,
           learnerName: row.learnerName,
           numberOfTakes: row.numberOfTakes,
+          percentage: row.percentage,
           rating: row.rating,
           remarks: row.remarks,
+          performanceFeedback: row.performanceFeedback,
         })));
       })
       .catch((error) => {
@@ -2000,23 +2108,10 @@ function ClassDownloadScreen({ classRecord, interventions, schoolYear, onBackToD
 
   async function handleDownloadResult() {
     const topic = intervention?.topic ?? classRecord.interventionTopic;
-    const htmlDocument = buildClassResultWordDocument({
-      classRecord,
-      schoolYear,
-      topic,
-      rows: summaryRows,
-    });
+    const htmlDocument = buildClassResultWordDocument({ classRecord, schoolYear, topic, rows: summaryRows });
 
     if (Platform.OS === 'web') {
-      const blob = new Blob([htmlDocument], { type: 'application/msword;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `${classRecord.section.replace(/[^a-z0-9]+/gi, '-')}-results.doc`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
+      downloadWordHtml(htmlDocument, `${classRecord.section.replace(/[^a-z0-9]+/gi, '-')}-results.doc`);
       return;
     }
 
@@ -2026,23 +2121,25 @@ function ClassDownloadScreen({ classRecord, interventions, schoolYear, onBackToD
     });
   }
 
+  const topic = intervention?.topic ?? classRecord.interventionTopic;
+
   return (
     <>
       <PageHeader
         eyebrow="Download"
         onBackToDashboard={onBackToDashboard}
         title="Class Results"
-        subtitle="Review learner progress, preview AI tutor conversations, and download the class result as a Word document."
+        subtitle="Review learner progress, preview or download AI tutor conversations, and download the class result as a Word document."
       />
 
       <InfoCard title="Class Information" description="These details will appear at the top of the downloaded result document." badge={formatSchoolYear(schoolYear)}>
         <InfoRow label="School Year" value={formatSchoolYear(schoolYear)} />
         <InfoRow label="Section" value={classRecord.section} />
-        <InfoRow label="Topic" value={intervention?.topic ?? classRecord.interventionTopic} />
+        <InfoRow label="Topic" value={topic} />
         <InfoRow label="Date Created" value={new Date(classRecord.createdAt).toLocaleString()} />
       </InfoCard>
 
-      <InfoCard title="Learner Summary" description="These results use actual assessment attempts, mastery status, and AI tutor conversations saved in Supabase.">
+      <InfoCard title="Learner Summary" description="The Word report includes this table followed by an Individual Performance Feedback page for every learner.">
         {isLoadingResults ? <ActivityIndicator size="small" /> : null}
         {resultsError ? <Text style={styles.emptyText}>{resultsError}</Text> : null}
         {!isLoadingResults && !resultsError && summaryRows.length === 0 ? (
@@ -2056,17 +2153,17 @@ function ClassDownloadScreen({ classRecord, interventions, schoolYear, onBackToD
                 <Text style={[styles.resultTableHeaderCell, styles.resultTableCellTakes]}>Number of Takes</Text>
                 <Text style={[styles.resultTableHeaderCell, styles.resultTableCellRating]}>Rating</Text>
                 <Text style={[styles.resultTableHeaderCell, styles.resultTableCellRemarks]}>Remarks</Text>
-                <Text style={[styles.resultTableHeaderCell, styles.resultTableCellIcon]}>AI</Text>
+                <Text style={[styles.resultTableHeaderCell, styles.resultTableCellIcon]}>Convo</Text>
               </View>
               {summaryRows.map((row) => (
-                <View key={row.lrn} style={styles.resultTableRow}>
+                <View key={`${row.lrn}-${row.learnerName}`} style={styles.resultTableRow}>
                   <Text style={[styles.resultTableCell, styles.resultTableCellLrn]}>{row.lrn}</Text>
                   <Text style={[styles.resultTableCell, styles.resultTableCellName]}>{row.learnerName}</Text>
                   <Text style={[styles.resultTableCell, styles.resultTableCellTakes]}>{row.numberOfTakes}</Text>
                   <Text style={[styles.resultTableCell, styles.resultTableCellRating]}>{row.rating}</Text>
                   <Text style={[styles.resultTableCell, styles.resultTableCellRemarks]}>{row.remarks}</Text>
                   <View style={[styles.resultTableIconCell, styles.resultTableCellIcon]}>
-                    <IconActionButton icon="⬇" label="Preview Conversation" onPress={() => setConversationPreview(row)} />
+                    <IconActionButton icon="⬇" label="Preview and Download Conversation" onPress={() => setConversationPreview(row)} />
                   </View>
                 </View>
               ))}
@@ -2084,45 +2181,16 @@ function ClassDownloadScreen({ classRecord, interventions, schoolYear, onBackToD
       <View style={styles.bottomActionSpacer} />
 
       {conversationPreview ? (
-        <ConversationPreviewModal row={conversationPreview} onClose={() => setConversationPreview(null)} />
+        <ConversationPreviewModal
+          classRecord={classRecord}
+          row={conversationPreview}
+          schoolYear={schoolYear}
+          topic={topic}
+          onClose={() => setConversationPreview(null)}
+        />
       ) : null}
     </>
   );
-}
-
-function makeLearnerSummaryRows(students: StudentRecord[], topic: string): LearnerSummaryRow[] {
-  const scores = [87, 92, 98, 89, 95, 100];
-  return students.map((student, index) => {
-    const score = scores[index % scores.length];
-    const remarks: LearnerSummaryRow['remarks'] = index % 4 === 3 ? 'In-progress' : 'Completed';
-    return {
-      conversation: makeSampleConversation(student.fullName, topic, remarks),
-      lrn: student.studentCode || student.email || 'Not assigned',
-      learnerName: student.fullName,
-      numberOfTakes: (index % 3) + 1,
-      rating: `${score}% - ${getRatingLabel(score)}`,
-      remarks,
-    };
-  });
-}
-
-function getRatingLabel(score: number) {
-  if (score >= 96) {
-    return 'Mastered';
-  }
-  if (score >= 90) {
-    return 'Very Proficient';
-  }
-  return 'Proficient';
-}
-
-function makeSampleConversation(learnerName: string, topic: string, remarks: LearnerSummaryRow['remarks']) {
-  return [
-    { speaker: learnerName, text: `Can you explain ${topic} in a simpler way?` },
-    { speaker: 'AI Tutor', text: `Sure. Think of ${topic} as the main learning focus of this intervention. Start with the key idea, then connect it to one example from the video.` },
-    { speaker: learnerName, text: 'Can you give me one example before I answer the activity?' },
-    { speaker: 'AI Tutor', text: remarks === 'Completed' ? 'Yes. Here is a guided example. After that, try explaining it in your own words.' : 'Yes. Review the video again, then try the guided example before continuing.' },
-  ];
 }
 
 function escapeHtml(value: string) {
@@ -2134,12 +2202,12 @@ function escapeHtml(value: string) {
     .replace(/'/g, '&#039;');
 }
 
-function buildClassResultWordDocument({
-  classRecord,
-  schoolYear,
-  topic,
-  rows,
-}: {
+function listHtml(values: string[], emptyText: string) {
+  if (!values.length) return `<p>${escapeHtml(emptyText)}</p>`;
+  return `<ul>${values.map((value) => `<li>${escapeHtml(value)}</li>`).join('')}</ul>`;
+}
+
+function buildClassResultWordDocument({ classRecord, schoolYear, topic, rows }: {
   classRecord: ClassRecord;
   schoolYear: SchoolYear;
   topic: string;
@@ -2152,9 +2220,28 @@ function buildClassResultWordDocument({
       <td>${row.numberOfTakes}</td>
       <td>${escapeHtml(row.rating)}</td>
       <td>${escapeHtml(row.remarks)}</td>
-      <td>Preview available in app</td>
+      <td>${row.conversation.length ? 'Conversation available for separate download' : 'No conversation recorded'}</td>
     </tr>
   `).join('');
+
+  const feedbackSections = rows.map((row) => {
+    const feedback = row.performanceFeedback;
+    return `
+      <section class="learner-feedback">
+        <h2>${escapeHtml(row.learnerName)}</h2>
+        <p class="meta"><strong>LRN/Gmail:</strong> ${escapeHtml(row.lrn)}</p>
+        <p class="meta"><strong>Rating:</strong> ${escapeHtml(row.rating)}</p>
+        <p class="meta"><strong>Remarks:</strong> ${escapeHtml(row.remarks)}</p>
+        ${feedback ? `
+          <h3>Overall Performance</h3><p>${escapeHtml(feedback.overallPerformance)}</p>
+          <h3>Demonstrated Strengths</h3>${listHtml(feedback.demonstratedStrengths, 'No specific strengths recorded yet.')}
+          <h3>Skills Needing Improvement</h3>${listHtml(feedback.skillsNeedingImprovement, 'No priority skill gaps recorded.')}
+          <h3>Common Misconceptions</h3>${listHtml(feedback.commonMisconceptions, 'No misconception pattern recorded.')}
+          <h3>Recommended Enrichment or Remediation</h3>${listHtml(feedback.recommendedEnrichment, 'Continue with teacher-guided practice aligned with the competency.')}
+          <h3>Suggested Teacher Intervention</h3><p>${escapeHtml(feedback.suggestedTeacherIntervention)}</p>
+        ` : '<p>No AI-generated performance feedback is available yet. Feedback will be generated after the learner completes an assessment.</p>'}
+      </section>`;
+  }).join('');
 
   return `<!DOCTYPE html>
 <html>
@@ -2162,12 +2249,17 @@ function buildClassResultWordDocument({
   <meta charset="utf-8" />
   <title>${escapeHtml(classRecord.section)} Results</title>
   <style>
-    body { font-family: Arial, sans-serif; color: #111827; }
+    body { font-family: Arial, sans-serif; color: #111827; line-height: 1.45; }
     h1 { font-size: 20px; margin-bottom: 4px; }
+    h2 { color: #163fa8; font-size: 18px; margin-bottom: 6px; }
+    h3 { font-size: 13px; margin: 12px 0 4px; }
     .meta { margin: 2px 0; font-size: 12px; }
-    table { border-collapse: collapse; width: 100%; margin-top: 16px; font-size: 11px; }
-    th, td { border: 1px solid #9ca3af; padding: 6px; text-align: left; }
+    table { border-collapse: collapse; width: 100%; margin-top: 16px; font-size: 10px; }
+    th, td { border: 1px solid #9ca3af; padding: 6px; text-align: left; vertical-align: top; }
     th { background: #dbeafe; font-weight: bold; }
+    .feedback-page { page-break-before: always; }
+    .learner-feedback { page-break-inside: avoid; border-bottom: 1px solid #cbd5e1; padding: 12px 0 18px; }
+    ul { margin-top: 4px; }
   </style>
 </head>
 <body>
@@ -2177,61 +2269,131 @@ function buildClassResultWordDocument({
   <p class="meta"><strong>Topic:</strong> ${escapeHtml(topic)}</p>
   <p class="meta"><strong>Date Created:</strong> ${escapeHtml(new Date(classRecord.createdAt).toLocaleString())}</p>
   <table>
-    <thead>
-      <tr>
-        <th>LRN</th>
-        <th>Learners' Name</th>
-        <th>Number of Takes</th>
-        <th>Rating</th>
-        <th>Remarks</th>
-        <th>AI Conversation</th>
-      </tr>
-    </thead>
+    <thead><tr><th>LRN</th><th>Learners' Name</th><th>Number of Takes</th><th>Rating</th><th>Remarks</th><th>Conversation Record</th></tr></thead>
     <tbody>${tableRows || '<tr><td colspan="6">No learners assigned.</td></tr>'}</tbody>
   </table>
+  <div class="feedback-page">
+    <h1>Individual Performance Feedback</h1>
+    <p>AI-generated instructional comments are based on the learner's completed assessment records and recorded skill gaps. Teachers should use these notes as support for professional judgment and additional enrichment planning.</p>
+    ${feedbackSections || '<p>No learner feedback is available yet.</p>'}
+  </div>
 </body>
 </html>`;
 }
 
-function buildClassResultPlainText({
-  classRecord,
-  schoolYear,
-  topic,
-  rows,
-}: {
+function buildClassResultPlainText({ classRecord, schoolYear, topic, rows }: {
   classRecord: ClassRecord;
   schoolYear: SchoolYear;
   topic: string;
   rows: LearnerSummaryRow[];
 }) {
-  const learnerLines = rows
-    .map((row) => `${row.lrn} | ${row.learnerName} | Takes: ${row.numberOfTakes} | ${row.rating} | ${row.remarks}`)
-    .join('\n');
-  return `Buluhaton AI Class Result\nSchool Year: ${formatSchoolYear(schoolYear)}\nSection: ${classRecord.section}\nTopic: ${topic}\nDate Created: ${new Date(classRecord.createdAt).toLocaleString()}\n\n${learnerLines || 'No learners assigned.'}`;
+  const learnerLines = rows.map((row) => {
+    const feedback = row.performanceFeedback;
+    return `${row.lrn} | ${row.learnerName} | Takes: ${row.numberOfTakes} | ${row.rating} | ${row.remarks}
+` +
+      `Overall Performance: ${feedback?.overallPerformance || 'No AI feedback available yet.'}
+` +
+      `Skills Needing Improvement: ${feedback?.skillsNeedingImprovement.join('; ') || 'None recorded'}
+` +
+      `Teacher Intervention: ${feedback?.suggestedTeacherIntervention || 'Continue monitoring learner progress.'}`;
+  }).join('\n\n');
+  return `Buluhaton AI Class Result
+School Year: ${formatSchoolYear(schoolYear)}
+Section: ${classRecord.section}
+Topic: ${topic}
+Date Created: ${new Date(classRecord.createdAt).toLocaleString()}
+
+Individual Performance Feedback
+
+${learnerLines || 'No learners assigned.'}`;
+}
+
+function downloadWordHtml(htmlDocument: string, filename: string) {
+  if (Platform.OS !== 'web') return;
+  const blob = new Blob([htmlDocument], { type: 'application/msword;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+function buildConversationWordDocument({ classRecord, schoolYear, topic, row }: {
+  classRecord: ClassRecord;
+  schoolYear: SchoolYear;
+  topic: string;
+  row: LearnerSummaryRow;
+}) {
+  const messages = row.conversation.map((message) => `
+    <div class="message">
+      <p class="speaker"><strong>${escapeHtml(message.speaker)}</strong></p>
+      <p class="time">${escapeHtml(new Date(message.createdAt).toLocaleString())}</p>
+      <p>${escapeHtml(message.text)}</p>
+    </div>`).join('');
+  return `<!DOCTYPE html><html><head><meta charset="utf-8" /><title>${escapeHtml(row.learnerName)} Conversation</title>
+  <style>body{font-family:Arial,sans-serif;color:#111827;text-align:center;line-height:1.5}h1{font-size:20px}.meta{font-size:12px;margin:2px}.message{border:1px solid #cbd5e1;border-radius:10px;margin:12px auto;padding:10px;max-width:620px}.speaker{color:#163fa8;margin:0}.time{color:#6b7280;font-size:10px;margin:2px 0 8px}</style></head><body>
+  <h1>Buluhaton AI Student–AI Tutor Conversation</h1>
+  <p class="meta"><strong>Learner:</strong> ${escapeHtml(row.learnerName)}</p>
+  <p class="meta"><strong>Gmail:</strong> ${escapeHtml(row.email || 'Not recorded')}</p>
+  <p class="meta"><strong>School Year:</strong> ${escapeHtml(formatSchoolYear(schoolYear))}</p>
+  <p class="meta"><strong>Section:</strong> ${escapeHtml(classRecord.section)}</p>
+  <p class="meta"><strong>Topic:</strong> ${escapeHtml(topic)}</p>
+  <p class="meta"><strong>Final Mastery Status:</strong> ${escapeHtml(`${row.rating} · ${row.remarks}`)}</p>
+  <p><em>Assessment exchanges are excluded from this conversation record.</em></p>
+  ${messages || '<p>No learning conversation is recorded.</p>'}
+  </body></html>`;
 }
 
 type ConversationPreviewModalProps = {
   row: LearnerSummaryRow;
+  classRecord: ClassRecord;
+  schoolYear: SchoolYear;
+  topic: string;
   onClose: () => void;
 };
 
-function ConversationPreviewModal({ row, onClose }: ConversationPreviewModalProps) {
+function ConversationPreviewModal({ row, classRecord, schoolYear, topic, onClose }: ConversationPreviewModalProps) {
+  async function handleDownloadConversation() {
+    const htmlDocument = buildConversationWordDocument({ classRecord, schoolYear, topic, row });
+    if (Platform.OS === 'web') {
+      downloadWordHtml(htmlDocument, `${row.learnerName.replace(/[^a-z0-9]+/gi, '-')}-ai-conversation.doc`);
+      return;
+    }
+    const transcript = row.conversation.map((message) => `[${new Date(message.createdAt).toLocaleString()}] ${message.speaker}: ${message.text}`).join('\n\n');
+    await Share.share({
+      title: `${row.learnerName} AI Tutor Conversation`,
+      message: `Learner: ${row.learnerName}
+Gmail: ${row.email || 'Not recorded'}
+Section: ${classRecord.section}
+Topic: ${topic}
+Final Mastery Status: ${row.rating} · ${row.remarks}
+
+${transcript || 'No conversation recorded.'}`,
+    });
+  }
+
   return (
     <Modal animationType="fade" transparent visible onRequestClose={onClose}>
       <View style={styles.pickerOverlay}>
         <View style={styles.pickerModal}>
-          <Text style={styles.pickerTitle}>AI Tutor Conversation</Text>
-          <Text style={styles.pickerSubtitle}>{row.learnerName} · {row.rating} · {row.remarks}</Text>
+          <Text style={[styles.pickerTitle, styles.centeredText]}>AI Tutor Conversation</Text>
+          <Text style={[styles.pickerSubtitle, styles.centeredText]}>{row.learnerName} · {row.rating} · {row.remarks}</Text>
+          <Text style={[styles.conversationPrivacyNote, styles.centeredText]}>Assessment exchanges are excluded from this preview and download.</Text>
           <ScrollView style={styles.conversationList}>
-            {row.conversation.map((message, index) => (
-              <View key={`${message.speaker}-${index}`} style={styles.conversationBubble}>
-                <Text style={styles.conversationSpeaker}>{message.speaker}</Text>
-                <Text style={styles.conversationText}>{message.text}</Text>
+            {row.conversation.length === 0 ? <Text style={styles.emptyText}>No learning conversation is recorded yet.</Text> : row.conversation.map((message, index) => (
+              <View key={`${message.speaker}-${message.createdAt}-${index}`} style={styles.conversationBubble}>
+                <Text style={[styles.conversationSpeaker, styles.centeredText]}>{message.speaker}</Text>
+                <Text style={[styles.conversationTimestamp, styles.centeredText]}>{new Date(message.createdAt).toLocaleString()}</Text>
+                <Text style={[styles.conversationText, styles.centeredText]}>{message.text}</Text>
               </View>
             ))}
           </ScrollView>
           <View style={styles.pageButtonRow}>
-            <AppButton title="Close" onPress={onClose} style={styles.pageButton} />
+            <AppButton title="Download Conversation" onPress={() => void handleDownloadConversation()} style={styles.pageButton} />
+            <AppButton title="Close" onPress={onClose} variant="outline" style={styles.pageButton} />
           </View>
         </View>
       </View>
@@ -3475,6 +3637,123 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '700',
     lineHeight: 20,
+  },
+  conversationTimestamp: {
+    color: colors.muted,
+    fontSize: 10,
+    fontWeight: '700',
+    marginBottom: spacing.xs,
+  },
+  conversationPrivacyNote: {
+    color: colors.muted,
+    fontSize: 12,
+    lineHeight: 18,
+    marginBottom: spacing.md,
+  },
+  centeredText: {
+    textAlign: 'center',
+  },
+  analyticsRingRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.md,
+    justifyContent: 'center',
+    marginBottom: spacing.lg,
+  },
+  analyticsRingCard: {
+    alignItems: 'center',
+    minWidth: 150,
+  },
+  analyticsRing: {
+    alignItems: 'center',
+    backgroundColor: '#dbeafe',
+    borderColor: colors.primaryDark,
+    borderRadius: 999,
+    borderWidth: 9,
+    height: 112,
+    justifyContent: 'center',
+    width: 112,
+  },
+  analyticsRingValue: {
+    color: colors.primaryDark,
+    fontSize: 24,
+    fontWeight: '900',
+  },
+  analyticsRingLabel: {
+    color: colors.text,
+    fontSize: 12,
+    fontWeight: '800',
+    marginTop: spacing.sm,
+    textAlign: 'center',
+  },
+  analyticsMetricGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
+    marginBottom: spacing.lg,
+  },
+  analyticsMetricCard: {
+    backgroundColor: colors.primaryDark,
+    borderRadius: radii.md,
+    flexGrow: 1,
+    minWidth: 140,
+    padding: spacing.md,
+  },
+  analyticsMetricValue: {
+    color: colors.surface,
+    fontSize: 22,
+    fontWeight: '900',
+  },
+  analyticsMetricLabel: {
+    color: '#dbeafe',
+    fontSize: 12,
+    fontWeight: '800',
+    marginTop: spacing.xs,
+  },
+  analyticsSection: {
+    backgroundColor: colors.surfaceSoft,
+    borderColor: colors.border,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    marginTop: spacing.md,
+    padding: spacing.md,
+  },
+  analyticsSectionTitle: {
+    color: colors.text,
+    fontSize: 15,
+    fontWeight: '900',
+    marginBottom: spacing.md,
+  },
+  analyticsBarBlock: {
+    marginBottom: spacing.md,
+  },
+  analyticsBarLabelRow: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    justifyContent: 'space-between',
+    marginBottom: spacing.xs,
+  },
+  analyticsBarLabel: {
+    color: colors.text,
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  analyticsBarCount: {
+    color: colors.primaryDark,
+    fontSize: 12,
+    fontWeight: '900',
+  },
+  analyticsBarTrack: {
+    backgroundColor: '#cbd5e1',
+    borderRadius: radii.pill,
+    height: 10,
+    overflow: 'hidden',
+  },
+  analyticsBarFill: {
+    backgroundColor: colors.primaryDark,
+    borderRadius: radii.pill,
+    height: 10,
   },
   pressed: {
     opacity: 0.9,

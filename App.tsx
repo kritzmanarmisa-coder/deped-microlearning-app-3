@@ -3,6 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Linking from 'expo-linking';
 import { StatusBar } from 'expo-status-bar';
 import { ActivityIndicator, Platform, View } from 'react-native';
+import { PrivacyConsentModal } from './src/components/PrivacyConsentModal';
 import { AdminHomeScreen } from './src/screens/AdminHomeScreen';
 import { LoginScreen } from './src/screens/LoginScreen';
 import { StudentHomeScreen } from './src/screens/StudentHomeScreen';
@@ -12,6 +13,7 @@ import {
   onSupabaseAuthSessionChange,
   signOutCurrentUser,
 } from './src/services/authService';
+import { recordPrivacyConsentOnce } from './src/services/privacyConsentService';
 import { Session } from './src/types/auth';
 
 const PENDING_CLASS_JOIN_TOKEN_KEY = 'buluhaton-ai-pending-class-join-token';
@@ -41,6 +43,7 @@ export default function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [isRestoringSession, setIsRestoringSession] = useState(true);
   const [pendingClassJoinToken, setPendingClassJoinToken] = useState<string | null>(null);
+  const [privacyAcceptedForSession, setPrivacyAcceptedForSession] = useState(false);
 
   useEffect(() => {
     let isMounted = true;
@@ -116,7 +119,14 @@ export default function App() {
   }, []);
 
   function handleLogout() {
+    setPrivacyAcceptedForSession(false);
     void signOutCurrentUser().finally(() => setSession(null));
+  }
+
+  async function handlePrivacyAgree() {
+    if (!session) return;
+    await recordPrivacyConsentOnce(session);
+    setPrivacyAcceptedForSession(true);
   }
 
   async function handleClassJoinHandled() {
@@ -140,8 +150,8 @@ export default function App() {
         <LoginScreen
           forcedRole={pendingClassJoinToken ? 'student' : undefined}
           joiningClass={Boolean(pendingClassJoinToken)}
-          onStudentLogin={setSession}
-          onAdminLogin={setSession}
+          onStudentLogin={(nextSession) => { setPrivacyAcceptedForSession(false); setSession(nextSession); }}
+          onAdminLogin={(nextSession) => { setPrivacyAcceptedForSession(false); setSession(nextSession); }}
         />
       ) : session.role === 'student' ? (
         <StudentHomeScreen
@@ -153,6 +163,14 @@ export default function App() {
       ) : (
         <AdminHomeScreen session={session} onLogout={handleLogout} />
       )}
+
+      {session && !privacyAcceptedForSession ? (
+        <PrivacyConsentModal
+          session={session}
+          onAgree={handlePrivacyAgree}
+          onDecline={handleLogout}
+        />
+      ) : null}
     </>
   );
 }

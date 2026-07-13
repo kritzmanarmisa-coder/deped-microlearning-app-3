@@ -326,3 +326,50 @@ to public
 using (bucket_id = 'tutor-visuals');
 
 notify pgrst, 'reload schema';
+
+-- Data privacy consent and AI-generated teacher performance feedback (v3.0)
+create table if not exists public.privacy_consents (
+  id uuid primary key default gen_random_uuid(),
+  profile_id uuid not null references public.profiles(id) on delete cascade,
+  role text not null check (role in ('admin', 'student')),
+  consent_version text not null,
+  agreed_at timestamptz not null default now(),
+  created_at timestamptz not null default now(),
+  unique(profile_id, consent_version)
+);
+
+create table if not exists public.student_performance_feedback (
+  id uuid primary key default gen_random_uuid(),
+  attempt_id uuid not null references public.assessment_attempts(id) on delete cascade,
+  profile_id uuid not null references public.profiles(id) on delete cascade,
+  class_id uuid not null references public.class_records(id) on delete cascade,
+  intervention_id uuid not null references public.interventions(id) on delete cascade,
+  score integer not null,
+  percentage numeric(5,2) not null,
+  passed boolean not null default false,
+  overall_performance text not null,
+  demonstrated_strengths jsonb not null default '[]'::jsonb,
+  skills_needing_improvement jsonb not null default '[]'::jsonb,
+  common_misconceptions jsonb not null default '[]'::jsonb,
+  recommended_enrichment jsonb not null default '[]'::jsonb,
+  suggested_teacher_intervention text not null,
+  learner_feedback text not null,
+  prompt_version text not null default 'buluhaton-tutor-v3.0-feedback',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique(attempt_id)
+);
+
+create index if not exists privacy_consents_profile_idx
+  on public.privacy_consents(profile_id, consent_version);
+create index if not exists student_performance_feedback_class_profile_idx
+  on public.student_performance_feedback(class_id, profile_id, created_at desc);
+create index if not exists student_performance_feedback_attempt_idx
+  on public.student_performance_feedback(attempt_id);
+
+alter table public.privacy_consents disable row level security;
+alter table public.student_performance_feedback disable row level security;
+grant all on table public.privacy_consents to anon, authenticated;
+grant all on table public.student_performance_feedback to anon, authenticated;
+
+notify pgrst, 'reload schema';

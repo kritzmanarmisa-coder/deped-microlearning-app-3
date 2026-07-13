@@ -416,3 +416,67 @@ npx supabase functions deploy ai-tutor
 ```
 
 Then restart Expo with `npx expo start -c`.
+
+## Class analytics, performance feedback, conversation downloads, and privacy notice
+
+Run `supabase/schema.sql` again after installing this version. It adds:
+
+- `privacy_consents`
+- `student_performance_feedback`
+- indexes used by class analytics and reporting
+
+The schema remains idempotent and keeps RLS disabled, matching the current prototype configuration.
+
+### Data privacy agreement
+
+A mandatory privacy and research notice is shown after every Google login for both teachers and learners. The wording is role-specific. Users must choose either:
+
+- **Agree and Continue**
+- **Decline and Log Out**
+
+Only the first agreement for the current consent version is recorded in `privacy_consents`. The notice is still displayed on later login sessions, but duplicate agreement records are not created.
+
+### AI-generated individual performance feedback
+
+After every completed 15-item assessment, the Edge Function now generates and saves:
+
+- overall performance
+- demonstrated strengths
+- skills needing improvement
+- common misconceptions
+- recommended enrichment or remediation activities
+- suggested teacher intervention
+
+The student-facing feedback remains concise. Teacher-facing feedback is stored permanently in `student_performance_feedback` and appears in the downloaded class result under a separate **Individual Performance Feedback** page.
+
+Redeploy the Edge Function after applying this version:
+
+```bash
+npx supabase link --project-ref YOUR_PROJECT_REF
+npx supabase functions deploy ai-tutor
+```
+
+### Class Details analytics
+
+The Class Details frame now uses actual Supabase records to display:
+
+- intervention completion rate
+- video completion rate
+- average assessment rating
+- number of assigned and active learners
+- assessment attempts
+- AI questions asked
+- mastery distribution
+- most common recorded skill gaps
+
+When no learner activity is available, the frame displays **No data available yet** instead of sample information.
+
+### Downloadable reports
+
+The class result Word-compatible file includes:
+
+1. class information and the six-column learner summary table;
+2. a page break;
+3. an **Individual Performance Feedback** section for each learner.
+
+From the conversation preview popup, the teacher can download one learner's Student–AI Tutor conversation with timestamps, class information, topic, Gmail, and final mastery status. Assessment exchanges are excluded from that conversation record.

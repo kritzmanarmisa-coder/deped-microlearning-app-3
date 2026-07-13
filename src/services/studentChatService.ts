@@ -90,6 +90,15 @@ export type StudentLearningState = {
   activeAssessment?: AssessmentAttempt;
 };
 
+type TeacherPerformanceFeedback = {
+  overallPerformance: string;
+  demonstratedStrengths: string[];
+  skillsNeedingImprovement: string[];
+  commonMisconceptions: string[];
+  recommendedEnrichment: string[];
+  suggestedTeacherIntervention: string;
+};
+
 type AiTutorResponse = {
   answer?: unknown;
   error?: unknown;
@@ -97,6 +106,8 @@ type AiTutorResponse = {
   type?: unknown;
   imageUrl?: unknown;
   assessment?: unknown;
+  teacherFeedback?: unknown;
+  promptVersion?: unknown;
 };
 
 type GeneratedAssessmentItem = {
@@ -690,6 +701,26 @@ export async function completeAssessmentAttempt(
       ? `You reached ${score}/15 and completed this Buluhaton. Review the feedback for any missed items to strengthen your mastery.`
       : `You reached ${score}/15. We will focus on the skills connected to the missed items, then you can try a new assessment.`;
 
+  const rawTeacherFeedback = functionData.teacherFeedback && typeof functionData.teacherFeedback === 'object'
+    ? functionData.teacherFeedback as Partial<TeacherPerformanceFeedback>
+    : {};
+  const teacherFeedback: TeacherPerformanceFeedback = {
+    overallPerformance: String(rawTeacherFeedback.overallPerformance || `The learner scored ${score}/15 (${percentage}%) and is currently ${passed ? 'at mastery threshold' : 'below the mastery threshold'}.`),
+    demonstratedStrengths: Array.isArray(rawTeacherFeedback.demonstratedStrengths)
+      ? rawTeacherFeedback.demonstratedStrengths.map(String).filter(Boolean)
+      : passed ? ['Demonstrated sufficient understanding of the target competency.'] : ['Completed the full assessment and provided evidence of partial understanding.'],
+    skillsNeedingImprovement: Array.isArray(rawTeacherFeedback.skillsNeedingImprovement)
+      ? rawTeacherFeedback.skillsNeedingImprovement.map(String).filter(Boolean)
+      : skillGaps,
+    commonMisconceptions: Array.isArray(rawTeacherFeedback.commonMisconceptions)
+      ? rawTeacherFeedback.commonMisconceptions.map(String).filter(Boolean)
+      : incorrectItems.slice(0, 4).map((item) => `Needs clarification on ${item.skill}.`),
+    recommendedEnrichment: Array.isArray(rawTeacherFeedback.recommendedEnrichment)
+      ? rawTeacherFeedback.recommendedEnrichment.map(String).filter(Boolean)
+      : ['Use a short guided practice task based on the missed skills.', 'Ask the learner to explain one example in their own words.'],
+    suggestedTeacherIntervention: String(rawTeacherFeedback.suggestedTeacherIntervention || 'Review the identified skill gaps using a brief scaffolded example, then provide another situational practice item.'),
+  };
+
   const masterySummary = passed
     ? `Mastery achieved with ${score}/15 (${percentage}%).`
     : `Current score: ${score}/15 (${percentage}%). Further guided practice is needed.`;
@@ -732,6 +763,31 @@ export async function completeAssessmentAttempt(
     .select('id, role, content, image_url, message_type, created_at')
     .single();
   if (feedbackError || !feedbackRow) throw new Error(feedbackError?.message || 'Unable to save assessment feedback.');
+
+
+  const { error: performanceFeedbackError } = await client
+    .from('student_performance_feedback')
+    .upsert({
+      attempt_id: attempt.id,
+      profile_id: profileId,
+      class_id: assignment.classId,
+      intervention_id: assignment.interventionId,
+      score,
+      percentage,
+      passed,
+      overall_performance: teacherFeedback.overallPerformance,
+      demonstrated_strengths: teacherFeedback.demonstratedStrengths,
+      skills_needing_improvement: teacherFeedback.skillsNeedingImprovement,
+      common_misconceptions: teacherFeedback.commonMisconceptions,
+      recommended_enrichment: teacherFeedback.recommendedEnrichment,
+      suggested_teacher_intervention: teacherFeedback.suggestedTeacherIntervention,
+      learner_feedback: feedback,
+      prompt_version: typeof functionData.promptVersion === 'string' ? functionData.promptVersion : 'buluhaton-tutor-v3.0-feedback',
+      updated_at: completedAt,
+    }, { onConflict: 'attempt_id' });
+  if (performanceFeedbackError) {
+    throw new Error(performanceFeedbackError.message || 'Unable to save the teacher performance feedback.');
+  }
 
   return {
     result: {

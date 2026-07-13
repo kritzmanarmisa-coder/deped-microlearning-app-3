@@ -394,11 +394,55 @@ Deno.serve(async (request) => {
 
     if (action === 'assessment_feedback') {
       const response = await callResponsesApi(apiKey, model, {
-        instructions: tutorInstructions({ topic, competency, description, language, stage: body.passed ? 'completed' : 'remediation' }),
-        input: `Assessment result: ${body.score}/${body.totalItems}. Passed: ${Boolean(body.passed)}.\nSkill gaps: ${JSON.stringify(body.skillGaps || [])}.\nIncorrect items: ${JSON.stringify(body.incorrectItems || [])}.\nProvide a concise, teacher-like summary. Identify strengths without false praise, name the priority skill(s), and ask one proactive next-step question. If passed, congratulate completion. If not passed, invite guided review or another assessment after review. Do not exceed 200 words.`,
-        max_output_tokens: 350,
-      });
-      return jsonResponse({ answer: limitWords(extractOutputText(response)) }, 200);
+        instructions: `${tutorInstructions({ topic, competency, description, language, stage: body.passed ? 'completed' : 'remediation' })}
+
+Prepare two forms of feedback from the completed assessment:
+1. learnerFeedback: a supportive student-facing response of at most 200 words;
+2. teacherFeedback: evidence-based notes that help the teacher plan enrichment or remediation.
+
+Do not invent learner behavior that is not supported by the score, incorrect items, or skill gaps. Keep recommendations practical for Senior High School instruction.`,
+        input: `Assessment result: ${body.score}/${body.totalItems}. Passed: ${Boolean(body.passed)}.
+Skill gaps: ${JSON.stringify(body.skillGaps || [])}.
+Incorrect items: ${JSON.stringify(body.incorrectItems || [])}.`,
+        max_output_tokens: 1400,
+        text: {
+          format: {
+            type: 'json_schema',
+            name: 'buluhaton_performance_feedback',
+            strict: true,
+            schema: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                learnerFeedback: { type: 'string' },
+                teacherFeedback: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    overallPerformance: { type: 'string' },
+                    demonstratedStrengths: { type: 'array', items: { type: 'string' }, maxItems: 5 },
+                    skillsNeedingImprovement: { type: 'array', items: { type: 'string' }, maxItems: 6 },
+                    commonMisconceptions: { type: 'array', items: { type: 'string' }, maxItems: 5 },
+                    recommendedEnrichment: { type: 'array', items: { type: 'string' }, maxItems: 6 },
+                    suggestedTeacherIntervention: { type: 'string' },
+                  },
+                  required: ['overallPerformance', 'demonstratedStrengths', 'skillsNeedingImprovement', 'commonMisconceptions', 'recommendedEnrichment', 'suggestedTeacherIntervention'],
+                },
+              },
+              required: ['learnerFeedback', 'teacherFeedback'],
+            },
+          },
+        },
+      }, { maxAttempts: 3, operation: 'assessment-feedback' });
+
+      const output = extractOutputText(response);
+      if (!output) throw new Error('OpenAI returned no assessment feedback.');
+      const parsed = safeJsonParse(output);
+      return jsonResponse({
+        answer: limitWords(String(parsed.learnerFeedback || '')),
+        teacherFeedback: parsed.teacherFeedback,
+        promptVersion: 'buluhaton-tutor-v3.0-feedback',
+      }, 200);
     }
 
     const messages = (Array.isArray(body.messages) ? body.messages : []) as InputMessage[];
