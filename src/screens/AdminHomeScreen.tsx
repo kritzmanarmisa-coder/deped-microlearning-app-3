@@ -2224,58 +2224,248 @@ function buildClassResultWordDocument({ classRecord, schoolYear, topic, rows }: 
     </tr>
   `).join('');
 
-  const feedbackSections = rows.map((row) => {
+  const feedbackSections = rows.map((row, index) => {
     const feedback = row.performanceFeedback;
     return `
-      <section class="learner-feedback">
-        <h2>${escapeHtml(row.learnerName)}</h2>
-        <p class="meta"><strong>LRN/Gmail:</strong> ${escapeHtml(row.lrn)}</p>
-        <p class="meta"><strong>Rating:</strong> ${escapeHtml(row.rating)}</p>
-        <p class="meta"><strong>Remarks:</strong> ${escapeHtml(row.remarks)}</p>
-        ${feedback ? `
-          <h3>Overall Performance</h3><p>${escapeHtml(feedback.overallPerformance)}</p>
-          <h3>Demonstrated Strengths</h3>${listHtml(feedback.demonstratedStrengths, 'No specific strengths recorded yet.')}
-          <h3>Skills Needing Improvement</h3>${listHtml(feedback.skillsNeedingImprovement, 'No priority skill gaps recorded.')}
-          <h3>Common Misconceptions</h3>${listHtml(feedback.commonMisconceptions, 'No misconception pattern recorded.')}
-          <h3>Recommended Enrichment or Remediation</h3>${listHtml(feedback.recommendedEnrichment, 'Continue with teacher-guided practice aligned with the competency.')}
-          <h3>Suggested Teacher Intervention</h3><p>${escapeHtml(feedback.suggestedTeacherIntervention)}</p>
-        ` : '<p>No AI-generated performance feedback is available yet. Feedback will be generated after the learner completes an assessment.</p>'}
-      </section>`;
+      <div class="learner-feedback">
+        <div class="learner-heading">
+          <span class="learner-number">Learner ${index + 1}</span>
+          <span class="learner-name">${escapeHtml(row.learnerName)}</span>
+        </div>
+        <table class="feedback-table" role="presentation">
+          <tbody>
+            <tr>
+              <th>Learner</th>
+              <td>${escapeHtml(row.learnerName)}</td>
+            </tr>
+            <tr>
+              <th>LRN/Gmail</th>
+              <td>${escapeHtml(row.lrn)}</td>
+            </tr>
+            <tr>
+              <th>Rating</th>
+              <td>${escapeHtml(row.rating)}</td>
+            </tr>
+            <tr>
+              <th>Remarks</th>
+              <td>${escapeHtml(row.remarks)}</td>
+            </tr>
+            ${feedback ? `
+              <tr>
+                <th>Overall Performance</th>
+                <td>${escapeHtml(feedback.overallPerformance)}</td>
+              </tr>
+              <tr>
+                <th>Demonstrated Strengths</th>
+                <td>${listHtml(feedback.demonstratedStrengths, 'No specific strengths recorded yet.')}</td>
+              </tr>
+              <tr>
+                <th>Skills Needing Improvement</th>
+                <td>${listHtml(feedback.skillsNeedingImprovement, 'No priority skill gaps recorded.')}</td>
+              </tr>
+              <tr>
+                <th>Common Misconceptions</th>
+                <td>${listHtml(feedback.commonMisconceptions, 'No misconception pattern recorded.')}</td>
+              </tr>
+              <tr>
+                <th>Recommended Enrichment/Remediation</th>
+                <td>${listHtml(feedback.recommendedEnrichment, 'Continue with teacher-guided practice aligned with the competency.')}</td>
+              </tr>
+              <tr>
+                <th>Suggested Teacher Intervention</th>
+                <td>${escapeHtml(feedback.suggestedTeacherIntervention)}</td>
+              </tr>
+            ` : `
+              <tr>
+                <th>Performance Feedback Status</th>
+                <td>No AI-generated performance feedback is available yet. Feedback will be generated after the learner completes an assessment.</td>
+              </tr>
+            `}
+          </tbody>
+        </table>
+      </div>`;
   }).join('');
 
+  const pageField = `<!--[if supportFields]><span style="mso-element:field-begin"></span><span style="mso-spacerun:yes"> </span>PAGE<span style="mso-element:field-separator"></span><![endif]--><span class="page-number-fallback">1</span><!--[if supportFields]><span style="mso-element:field-end"></span><![endif]-->`;
+  const totalPagesField = `<!--[if supportFields]><span style="mso-element:field-begin"></span><span style="mso-spacerun:yes"> </span>NUMPAGES<span style="mso-element:field-separator"></span><![endif]--><span class="page-number-fallback">1</span><!--[if supportFields]><span style="mso-element:field-end"></span><![endif]-->`;
+
   return `<!DOCTYPE html>
-<html>
+<html xmlns:o="urn:schemas-microsoft-com:office:office"
+      xmlns:w="urn:schemas-microsoft-com:office:word"
+      xmlns="http://www.w3.org/TR/REC-html40">
 <head>
   <meta charset="utf-8" />
   <title>${escapeHtml(classRecord.section)} Results</title>
+  <!--[if gte mso 9]><xml>
+    <w:WordDocument>
+      <w:View>Print</w:View>
+      <w:Zoom>90</w:Zoom>
+      <w:DoNotOptimizeForBrowser/>
+    </w:WordDocument>
+  </xml><![endif]-->
   <style>
-    body { font-family: Arial, sans-serif; color: #111827; line-height: 1.45; }
-    h1 { font-size: 20px; margin-bottom: 4px; }
-    h2 { color: #163fa8; font-size: 18px; margin-bottom: 6px; }
-    h3 { font-size: 13px; margin: 12px 0 4px; }
-    .meta { margin: 2px 0; font-size: 12px; }
-    table { border-collapse: collapse; width: 100%; margin-top: 16px; font-size: 10px; }
-    th, td { border: 1px solid #9ca3af; padding: 6px; text-align: left; vertical-align: top; }
-    th { background: #dbeafe; font-weight: bold; }
-    .feedback-page { page-break-before: always; }
-    .learner-feedback { page-break-inside: avoid; border-bottom: 1px solid #cbd5e1; padding: 12px 0 18px; }
-    ul { margin-top: 4px; }
+    @page WordSection1 {
+      size: 8.5in 11in;
+      margin: 0.72in 0.65in 0.68in 0.65in;
+      mso-header-margin: 0.28in;
+      mso-footer-margin: 0.3in;
+      mso-header: pageHeader;
+    }
+    body {
+      font-family: Arial, sans-serif;
+      color: #111827;
+      line-height: 1.32;
+      font-size: 10.5pt;
+      margin: 0;
+    }
+    .WordSection1 { page: WordSection1; }
+    .word-header {
+      mso-element: header;
+      text-align: right;
+      font-size: 9pt;
+      color: #4b5563;
+    }
+    .document-section-label {
+      color: #166534;
+      font-size: 9pt;
+      font-weight: 700;
+      letter-spacing: 0.7px;
+      margin: 0 0 3px;
+      text-transform: uppercase;
+    }
+    h1 {
+      color: #0f2f79;
+      font-size: 20pt;
+      margin: 0 0 8px;
+      text-align: center;
+    }
+    .section-intro {
+      font-size: 10pt;
+      margin: 0 0 12px;
+      text-align: justify;
+    }
+    .class-information {
+      border: 1px solid #9ca3af;
+      background: #f8fafc;
+      margin: 0 0 12px;
+      padding: 8px 10px;
+    }
+    .class-information-title {
+      color: #163fa8;
+      font-size: 11pt;
+      font-weight: 700;
+      margin: 0 0 5px;
+    }
+    .meta { margin: 2px 0; font-size: 9.5pt; }
+    .summary-table,
+    .feedback-table {
+      border-collapse: collapse;
+      width: 100%;
+    }
+    .summary-table {
+      margin-top: 8px;
+      font-size: 8.5pt;
+    }
+    .summary-table th,
+    .summary-table td {
+      border: 1px solid #9ca3af;
+      padding: 5px;
+      text-align: left;
+      vertical-align: top;
+    }
+    .summary-table th {
+      background: #dbeafe;
+      color: #102a68;
+      font-weight: 700;
+    }
+    .feedback-page {
+      page-break-before: always;
+      padding-top: 0;
+    }
+    .learner-feedback {
+      border: 1px solid #94a3b8;
+      margin: 0 0 10px;
+      page-break-inside: avoid;
+    }
+    .learner-heading {
+      background: #dbeafe;
+      border-bottom: 1px solid #94a3b8;
+      color: #102a68;
+      font-weight: 700;
+      padding: 6px 8px;
+    }
+    .learner-number {
+      display: inline-block;
+      min-width: 70px;
+    }
+    .feedback-table {
+      font-size: 8.8pt;
+      margin: 0;
+    }
+    .feedback-table th,
+    .feedback-table td {
+      border-bottom: 1px solid #cbd5e1;
+      padding: 5px 7px;
+      text-align: left;
+      vertical-align: top;
+    }
+    .feedback-table tr:last-child th,
+    .feedback-table tr:last-child td { border-bottom: 0; }
+    .feedback-table th {
+      background: #f8fafc;
+      color: #1e3a8a;
+      font-weight: 700;
+      width: 31%;
+    }
+    .feedback-table p { margin: 0; }
+    .feedback-table ul {
+      margin: 0;
+      padding-left: 18px;
+    }
+    .feedback-table li { margin: 0 0 2px; }
+    .page-number-fallback { mso-no-proof: yes; }
   </style>
 </head>
 <body>
-  <h1>Buluhaton AI Class Result</h1>
-  <p class="meta"><strong>School Year:</strong> ${escapeHtml(formatSchoolYear(schoolYear))}</p>
-  <p class="meta"><strong>Section:</strong> ${escapeHtml(classRecord.section)}</p>
-  <p class="meta"><strong>Topic:</strong> ${escapeHtml(topic)}</p>
-  <p class="meta"><strong>Date Created:</strong> ${escapeHtml(new Date(classRecord.createdAt).toLocaleString())}</p>
-  <table>
-    <thead><tr><th>LRN</th><th>Learners' Name</th><th>Number of Takes</th><th>Rating</th><th>Remarks</th><th>Conversation Record</th></tr></thead>
-    <tbody>${tableRows || '<tr><td colspan="6">No learners assigned.</td></tr>'}</tbody>
-  </table>
-  <div class="feedback-page">
-    <h1>Individual Performance Feedback</h1>
-    <p>AI-generated instructional comments are based on the learner's completed assessment records and recorded skill gaps. Teachers should use these notes as support for professional judgment and additional enrichment planning.</p>
-    ${feedbackSections || '<p>No learner feedback is available yet.</p>'}
+  <div class="word-header" id="pageHeader">
+    Page ${pageField} out of ${totalPagesField}
+  </div>
+
+  <div class="WordSection1">
+    <div class="class-result-page">
+      <p class="document-section-label">Class Summary Report</p>
+      <h1>Buluhaton AI Class Result</h1>
+
+      <div class="class-information">
+        <p class="class-information-title">Class Information</p>
+        <p class="meta"><strong>School Year:</strong> ${escapeHtml(formatSchoolYear(schoolYear))}</p>
+        <p class="meta"><strong>Section:</strong> ${escapeHtml(classRecord.section)}</p>
+        <p class="meta"><strong>Topic:</strong> ${escapeHtml(topic)}</p>
+        <p class="meta"><strong>Date Created:</strong> ${escapeHtml(new Date(classRecord.createdAt).toLocaleString())}</p>
+      </div>
+
+      <p class="document-section-label">Learner Performance Summary</p>
+      <table class="summary-table">
+        <tbody>
+          <tr class="summary-heading-row">
+            <th>LRN</th>
+            <th>Learners' Name</th>
+            <th>Number of Takes</th>
+            <th>Rating</th>
+            <th>Remarks</th>
+            <th>Conversation Record</th>
+          </tr>
+          ${tableRows || '<tr><td colspan="6">No learners assigned.</td></tr>'}
+        </tbody>
+      </table>
+    </div>
+
+    <div class="feedback-page">
+      <p class="document-section-label">Teacher Support Report</p>
+      <h1>Individual Performance Feedback</h1>
+      <p class="section-intro">AI-generated instructional comments are based on each learner's completed assessment records and recorded skill gaps. The feedback is intended to help teachers plan appropriate enrichment, remediation, and follow-up support while applying professional judgment.</p>
+      ${feedbackSections || '<p>No learner feedback is available yet.</p>'}
+    </div>
   </div>
 </body>
 </html>`;

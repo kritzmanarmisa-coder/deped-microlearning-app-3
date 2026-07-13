@@ -480,3 +480,7 @@ The class result Word-compatible file includes:
 3. an **Individual Performance Feedback** section for each learner.
 
 From the conversation preview popup, the teacher can download one learner's Student–AI Tutor conversation with timestamps, class information, topic, Gmail, and final mastery status. Assessment exchanges are excluded from that conversation record.
+
+## Class result Word export layout update
+
+The class result download now starts **Buluhaton AI Class Result** and **Individual Performance Feedback** on separate pages. Individual learner feedback blocks flow continuously and move to another page only when space is insufficient. The export also includes upper-right `Page X out of Y` Word page fields and clearly labeled learner feedback sections.
