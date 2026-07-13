@@ -27,6 +27,9 @@ export type AssignedIntervention = {
   videoName?: string;
   createdAt: string;
   updatedAt: string;
+  learningCompleted?: boolean;
+  masteryScore?: number;
+  attemptCount?: number;
 };
 
 type StudentRecordRow = {
@@ -294,36 +297,55 @@ export async function getAssignedInterventions(session: StudentSession): Promise
   const interventions = (interventionData ?? []) as InterventionRow[];
   const interventionMap = new Map(interventions.map((intervention) => [intervention.id, intervention]));
 
-  return classes.flatMap((classRecord) => {
-    if (!classRecord.intervention_id) {
-      return [];
-    }
-
+  const baseAssignments = classes.flatMap((classRecord) => {
+    if (!classRecord.intervention_id) return [];
     const intervention = interventionMap.get(classRecord.intervention_id);
-    if (!intervention) {
-      return [];
-    }
-
-    return [
-      {
-        assignmentId: `${classRecord.id}-${intervention.id}`,
-        classId: classRecord.id,
-        classSection: classRecord.section,
-        schoolYearKey: classRecord.school_year_key,
-        assignedAt: classRecord.created_at,
-        interventionId: intervention.id,
-        subjectName: intervention.subject_name,
-        topic: intervention.topic,
-        competency: intervention.competency,
-        description: intervention.description,
-        videoSourceType: intervention.video_source_type,
-        videoUri: intervention.video_uri,
-        videoName: intervention.video_name || undefined,
-        createdAt: intervention.created_at,
-        updatedAt: intervention.updated_at,
-      },
-    ];
+    if (!intervention) return [];
+    return [{
+      assignmentId: `${classRecord.id}-${intervention.id}`,
+      classId: classRecord.id,
+      classSection: classRecord.section,
+      schoolYearKey: classRecord.school_year_key,
+      assignedAt: classRecord.created_at,
+      interventionId: intervention.id,
+      subjectName: intervention.subject_name,
+      topic: intervention.topic,
+      competency: intervention.competency,
+      description: intervention.description,
+      videoSourceType: intervention.video_source_type,
+      videoUri: intervention.video_uri,
+      videoName: intervention.video_name || undefined,
+      createdAt: intervention.created_at,
+      updatedAt: intervention.updated_at,
+    }];
   });
+
+  const profileId = ensureProfileId(session);
+  const { data: tutorSessions, error: tutorSessionError } = await client
+    .from('student_tutor_sessions')
+    .select('class_id, intervention_id, completed, mastery_score, assessment_attempt_count')
+    .eq('profile_id', profileId)
+    .in('class_id', classIds);
+
+  if (tutorSessionError) {
+    throw new Error(tutorSessionError.message || 'Unable to load intervention completion status.');
+  }
+
+  const statusMap = new Map(
+    (tutorSessions ?? []).map((row: any) => [
+      `${row.class_id}-${row.intervention_id}`,
+      {
+        learningCompleted: Boolean(row.completed),
+        masteryScore: row.mastery_score == null ? undefined : Number(row.mastery_score),
+        attemptCount: Number(row.assessment_attempt_count || 0),
+      },
+    ]),
+  );
+
+  return baseAssignments.map((assignment) => ({
+    ...assignment,
+    ...(statusMap.get(`${assignment.classId}-${assignment.interventionId}`) || {}),
+  }));
 }
 
 export async function logStudentPortalEvent(

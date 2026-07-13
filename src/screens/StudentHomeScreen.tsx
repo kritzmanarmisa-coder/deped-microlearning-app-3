@@ -32,12 +32,22 @@ import {
   StudentProfile,
 } from '../services/studentPortalService';
 import {
+  AssessmentAttempt,
+  AssessmentChoiceLabel,
+  AssessmentResult,
+  completeAssessmentAttempt,
   ensureTutorGreeting,
+  getAssessmentHint,
   getStudentLearningState,
   InterventionProgress,
+  saveAssessmentAnswer,
   saveStudentVideoProgress,
   sendMessageToTutor,
+  setTutorLanguage,
+  startAssessment,
+  TutorLanguage,
   TutorMessage,
+  TutorSessionState,
 } from '../services/studentChatService';
 import { StudentSession } from '../types/auth';
 
@@ -275,6 +285,9 @@ export function StudentHomeScreen({ session, onLogout, initialClassJoinToken, on
         <StudentInterventionScreen
           assignment={selectedAssignment}
           onBackToInbox={() => openPage('myBuluhaton')}
+          onLearningCompleted={() => {
+            void refreshStudentData().finally(() => openPage('myBuluhaton'));
+          }}
           session={session}
         />
       );
@@ -570,14 +583,18 @@ function MyBuluhatonScreen({ assignments, loadError, onOpenAssignment, onRefresh
                   <Text style={styles.assignmentSubject}>{assignment.subjectName}</Text>
                   <Text style={styles.assignmentTopic}>{assignment.topic}</Text>
                 </View>
-                <Text style={styles.assignedBadge}>Assigned</Text>
+                <Text style={[styles.assignedBadge, assignment.learningCompleted && styles.completedBadge]}>
+                  {assignment.learningCompleted ? 'Completed' : 'Assigned'}
+                </Text>
               </View>
               <Text style={styles.assignmentCompetency}>{assignment.competency}</Text>
               <View style={styles.assignmentMetaRow}>
                 <Text style={styles.assignmentMeta}>Section: {assignment.classSection}</Text>
                 <Text style={styles.assignmentMeta}>SY: {formatSchoolYearKey(assignment.schoolYearKey)}</Text>
               </View>
-              <Text style={styles.assignmentOpenText}>Select intervention →</Text>
+              <Text style={styles.assignmentOpenText}>
+                {assignment.learningCompleted ? `Review completed intervention${assignment.masteryScore ? ` · ${assignment.masteryScore}/15` : ''} →` : 'Select intervention →'}
+              </Text>
             </Pressable>
           ))
         )}
@@ -676,26 +693,41 @@ function StudentSettingsScreen() {
 type StudentInterventionScreenProps = {
   assignment: AssignedIntervention;
   onBackToInbox: () => void;
+  onLearningCompleted: () => void;
   session: StudentSession;
 };
 
-function StudentInterventionScreen({ assignment, onBackToInbox, session }: StudentInterventionScreenProps) {
+const initialTutorSession: TutorSessionState = {
+  stage: 'language_selection',
+  completed: false,
+  skillGaps: [],
+  attemptCount: 0,
+};
+
+function StudentInterventionScreen({ assignment, onBackToInbox, onLearningCompleted, session }: StudentInterventionScreenProps) {
   const [progress, setProgress] = useState<InterventionProgress>({
     highestWatchedSeconds: 0,
     durationSeconds: 0,
     progressPercent: 0,
     videoCompleted: false,
   });
-  const [initialVideoState, setInitialVideoState] = useState({
-    highestWatchedSeconds: 0,
-  });
+  const [initialVideoState, setInitialVideoState] = useState({ highestWatchedSeconds: 0 });
   const [messages, setMessages] = useState<TutorMessage[]>([]);
+  const [tutorSession, setTutorSession] = useState<TutorSessionState>(initialTutorSession);
+  const [activeAssessment, setActiveAssessment] = useState<AssessmentAttempt | undefined>();
+  const [assessmentStarted, setAssessmentStarted] = useState(false);
+  const [currentItemIndex, setCurrentItemIndex] = useState(0);
+  const [selectedAnswer, setSelectedAnswer] = useState<AssessmentChoiceLabel | undefined>();
+  const [assessmentHint, setAssessmentHint] = useState('');
+  const [assessmentResult, setAssessmentResult] = useState<AssessmentResult | undefined>();
   const [messageText, setMessageText] = useState('');
   const [isLoadingChat, setIsLoadingChat] = useState(true);
   const [isSending, setIsSending] = useState(false);
+  const [isAssessmentLoading, setIsAssessmentLoading] = useState(false);
   const [chatError, setChatError] = useState('');
   const lastProgressSaveRef = useRef(0);
   const completionHandledRef = useRef(false);
+  const completionRedirectRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const chatScrollRef = useRef<ScrollView | null>(null);
 
   useEffect(() => {
@@ -704,20 +736,32 @@ function StudentInterventionScreen({ assignment, onBackToInbox, session }: Stude
     setChatError('');
     setInitialVideoState({ highestWatchedSeconds: 0 });
     completionHandledRef.current = false;
+    setAssessmentResult(undefined);
 
     void getStudentLearningState(session, assignment)
       .then(async (state) => {
         if (!active) return;
-        setInitialVideoState({
-          highestWatchedSeconds: state.progress.highestWatchedSeconds,
-        });
+        setInitialVideoState({ highestWatchedSeconds: state.progress.highestWatchedSeconds });
         setProgress(state.progress);
+        setTutorSession(state.tutorSession);
+        setActiveAssessment(state.activeAssessment);
+        if (state.activeAssessment) {
+          const nextIndex = state.activeAssessment.items.findIndex((item) => !item.studentAnswer);
+          setCurrentItemIndex(nextIndex < 0 ? state.activeAssessment.items.length - 1 : nextIndex);
+          setAssessmentStarted(state.activeAssessment.items.some((item) => Boolean(item.studentAnswer)));
+          setSelectedAnswer(state.activeAssessment.items[nextIndex < 0 ? state.activeAssessment.items.length - 1 : nextIndex]?.studentAnswer);
+        }
         if (state.progress.videoCompleted) {
           completionHandledRef.current = true;
-          const restored = state.messages.length > 0
-            ? state.messages
-            : await ensureTutorGreeting(session, assignment);
-          if (active) setMessages(restored);
+          if (state.messages.length > 0) {
+            setMessages(state.messages);
+          } else {
+            const started = await ensureTutorGreeting(session, assignment);
+            if (active) {
+              setMessages(started.messages);
+              setTutorSession(started.tutorSession);
+            }
+          }
         } else {
           setMessages(state.messages);
         }
@@ -731,6 +775,7 @@ function StudentInterventionScreen({ assignment, onBackToInbox, session }: Stude
 
     return () => {
       active = false;
+      if (completionRedirectRef.current) clearTimeout(completionRedirectRef.current);
     };
   }, [assignment.assignmentId, assignment.classId, assignment.interventionId, session.profileId]);
 
@@ -738,27 +783,16 @@ function StudentInterventionScreen({ assignment, onBackToInbox, session }: Stude
     if (!progress.videoCompleted) return;
     const timer = setTimeout(() => chatScrollRef.current?.scrollToEnd({ animated: true }), 120);
     return () => clearTimeout(timer);
-  }, [messages.length, progress.videoCompleted]);
+  }, [messages.length, progress.videoCompleted, activeAssessment?.id, assessmentResult?.attemptId]);
 
   const handleVideoProgress = useCallback((snapshot: VideoProgressSnapshot) => {
     setProgress((current) => {
       const nextHighest = Math.max(current.highestWatchedSeconds, snapshot.highestWatched);
       const nextDuration = Math.max(current.durationSeconds, snapshot.duration);
       const nextPercent = Math.max(current.progressPercent, snapshot.percentage);
-
-      const meaningfulChange =
-        nextHighest - current.highestWatchedSeconds >= 0.75 ||
-        nextDuration !== current.durationSeconds ||
-        nextPercent - current.progressPercent >= 0.5;
-
+      const meaningfulChange = nextHighest - current.highestWatchedSeconds >= 0.75 || nextDuration !== current.durationSeconds || nextPercent - current.progressPercent >= 0.5;
       if (!meaningfulChange) return current;
-
-      return {
-        ...current,
-        highestWatchedSeconds: nextHighest,
-        durationSeconds: nextDuration,
-        progressPercent: nextPercent,
-      };
+      return { ...current, highestWatchedSeconds: nextHighest, durationSeconds: nextDuration, progressPercent: nextPercent };
     });
 
     const now = Date.now();
@@ -775,7 +809,6 @@ function StudentInterventionScreen({ assignment, onBackToInbox, session }: Stude
     if (completionHandledRef.current) return;
     completionHandledRef.current = true;
     setChatError('');
-
     try {
       const savedProgress = await saveStudentVideoProgress(session, assignment, {
         highestWatchedSeconds: snapshot.highestWatched,
@@ -784,8 +817,9 @@ function StudentInterventionScreen({ assignment, onBackToInbox, session }: Stude
         videoCompleted: true,
       });
       setProgress(savedProgress);
-      const restoredMessages = await ensureTutorGreeting(session, assignment);
-      setMessages(restoredMessages);
+      const started = await ensureTutorGreeting(session, assignment);
+      setMessages(started.messages);
+      setTutorSession(started.tutorSession);
       await logStudentPortalEvent(session, 'intervention_video_completed', assignment.interventionId, {
         class_id: assignment.classId,
         progress_percent: savedProgress.progressPercent,
@@ -797,10 +831,24 @@ function StudentInterventionScreen({ assignment, onBackToInbox, session }: Stude
     }
   }, [assignment, session]);
 
+  async function chooseLanguage(language: TutorLanguage) {
+    if (isSending || tutorSession.completed) return;
+    setIsSending(true);
+    setChatError('');
+    try {
+      const result = await setTutorLanguage(session, assignment, language);
+      setMessages((current) => [...current, ...result.messages]);
+      setTutorSession(result.tutorSession);
+    } catch (error) {
+      setChatError(error instanceof Error ? error.message : 'Unable to save the language preference.');
+    } finally {
+      setIsSending(false);
+    }
+  }
+
   async function sendMessage() {
     const trimmed = messageText.trim();
-    if (!trimmed || !progress.videoCompleted || isSending) return;
-
+    if (!trimmed || !progress.videoCompleted || isSending || tutorSession.completed || !tutorSession.languagePreference || activeAssessment) return;
     const optimisticMessage: TutorMessage = {
       id: `pending-${Date.now()}`,
       role: 'student',
@@ -813,7 +861,7 @@ function StudentInterventionScreen({ assignment, onBackToInbox, session }: Stude
     setMessages((current) => [...current, optimisticMessage]);
 
     try {
-      const result = await sendMessageToTutor(session, assignment, trimmed, messages);
+      const result = await sendMessageToTutor(session, assignment, trimmed, messages, tutorSession);
       setMessages((current) => [
         ...current.filter((message) => message.id !== optimisticMessage.id),
         result.studentMessage,
@@ -823,12 +871,96 @@ function StudentInterventionScreen({ assignment, onBackToInbox, session }: Stude
         class_id: assignment.classId,
         question: trimmed,
       }).catch(() => undefined);
+      const readyForAssessment = /^(no|none|no questions?|wala|wala na|ready|i am ready|start assessment|begin assessment)[.! ]*$/i.test(trimmed);
+      if (readyForAssessment) {
+        setTimeout(() => void prepareAssessment(), 250);
+      }
     } catch (error) {
       setMessages((current) => current.filter((message) => message.id !== optimisticMessage.id));
       setMessageText(trimmed);
       setChatError(error instanceof Error ? error.message : 'The AI tutor could not answer right now.');
     } finally {
       setIsSending(false);
+    }
+  }
+
+  async function prepareAssessment() {
+    if (isAssessmentLoading || tutorSession.completed) return;
+    setIsAssessmentLoading(true);
+    setChatError('');
+    setAssessmentResult(undefined);
+    setAssessmentHint('');
+    try {
+      const result = await startAssessment(session, assignment, tutorSession);
+      setTutorSession(result.tutorSession);
+      setActiveAssessment(result.assessment);
+      setAssessmentStarted(false);
+      setCurrentItemIndex(0);
+      setSelectedAnswer(undefined);
+    } catch (error) {
+      setChatError(error instanceof Error ? error.message : 'Unable to prepare the assessment.');
+    } finally {
+      setIsAssessmentLoading(false);
+    }
+  }
+
+  async function requestHint() {
+    if (!activeAssessment || isAssessmentLoading) return;
+    const item = activeAssessment.items[currentItemIndex];
+    if (!item) return;
+    setIsAssessmentLoading(true);
+    setAssessmentHint('');
+    try {
+      const hint = await getAssessmentHint(assignment, tutorSession, item);
+      setAssessmentHint(hint);
+    } catch (error) {
+      setChatError(error instanceof Error ? error.message : 'Unable to prepare a hint.');
+    } finally {
+      setIsAssessmentLoading(false);
+    }
+  }
+
+  async function submitCurrentAnswer() {
+    if (!activeAssessment || !selectedAnswer || isAssessmentLoading) return;
+    const item = activeAssessment.items[currentItemIndex];
+    if (!item) return;
+    setIsAssessmentLoading(true);
+    setChatError('');
+    try {
+      await saveAssessmentAnswer(item.id, selectedAnswer);
+      const updatedItems = activeAssessment.items.map((entry, index) => index === currentItemIndex ? { ...entry, studentAnswer: selectedAnswer } : entry);
+      const updatedAttempt = { ...activeAssessment, items: updatedItems };
+      setActiveAssessment(updatedAttempt);
+      setAssessmentHint('');
+
+      if (currentItemIndex < updatedItems.length - 1) {
+        const nextIndex = currentItemIndex + 1;
+        setCurrentItemIndex(nextIndex);
+        setSelectedAnswer(updatedItems[nextIndex]?.studentAnswer);
+      } else {
+        const completed = await completeAssessmentAttempt(session, assignment, tutorSession, updatedAttempt);
+        setTutorSession(completed.tutorSession);
+        setAssessmentResult(completed.result);
+        setMessages((current) => [...current, completed.result.feedbackMessage]);
+        setActiveAssessment(undefined);
+        setAssessmentStarted(false);
+        setSelectedAnswer(undefined);
+        await logStudentPortalEvent(session, 'assessment_completed', assignment.interventionId, {
+          class_id: assignment.classId,
+          attempt_number: completed.result.attemptNumber,
+          score: completed.result.score,
+          percentage: completed.result.percentage,
+          passed: completed.result.passed,
+          skill_gaps: completed.result.skillGaps,
+        }).catch(() => undefined);
+        if (completed.result.passed) {
+          completionRedirectRef.current = setTimeout(onLearningCompleted, 3500);
+        }
+      }
+    } catch (error) {
+      setChatError(error instanceof Error ? error.message : 'Unable to save the assessment answer.');
+    } finally {
+      setIsAssessmentLoading(false);
     }
   }
 
@@ -842,14 +974,12 @@ function StudentInterventionScreen({ assignment, onBackToInbox, session }: Stude
   }
 
   const roundedPercent = Math.min(100, Math.max(0, Math.round(progress.progressPercent)));
+  const currentAssessmentItem = activeAssessment?.items[currentItemIndex];
+  const readOnly = tutorSession.completed;
 
   return (
     <View style={styles.chatScreen}>
-      <ScrollView
-        contentContainerStyle={styles.chatMessagesContent}
-        keyboardShouldPersistTaps="handled"
-        ref={chatScrollRef}
-      >
+      <ScrollView contentContainerStyle={styles.chatMessagesContent} keyboardShouldPersistTaps="handled" ref={chatScrollRef}>
         <View style={styles.assistantVideoBubble}>
           <View style={styles.messageRoleRow}>
             <View style={styles.aiAvatar}><Text style={styles.aiAvatarText}>AI</Text></View>
@@ -858,13 +988,11 @@ function StudentInterventionScreen({ assignment, onBackToInbox, session }: Stude
               <Text style={styles.messageTime}>First learning message</Text>
             </View>
           </View>
-          <Text style={styles.videoMessageTitle}>
-            {progress.videoCompleted ? 'Review the intervention video' : 'Watch the short intervention video'}
-          </Text>
+          <Text style={styles.videoMessageTitle}>{progress.videoCompleted ? 'Review the intervention video' : 'Watch the short intervention video'}</Text>
           <Text style={styles.videoMessageDescription}>
             {progress.videoCompleted
-              ? 'You have completed the required viewing. The video remains available here whenever you need to review the lesson.'
-              : 'This is the video step in your Learning Flow Overview. Watch the lesson carefully. The AI tutor chat will unlock after you have watched at least 95% of the video.'}
+              ? 'You have completed the required viewing. The video remains available whenever you need to review the lesson.'
+              : 'Watch carefully. The AI tutor will unlock after at least 95% of the video is viewed.'}
           </Text>
           <Text style={styles.videoTopicLabel}>{assignment.topic}</Text>
           <Text style={styles.videoDescription}>{assignment.description}</Text>
@@ -877,19 +1005,13 @@ function StudentInterventionScreen({ assignment, onBackToInbox, session }: Stude
           />
           <View style={styles.progressHeaderRow}>
             <Text style={styles.progressLabel}>Video progress</Text>
-            <Text style={styles.progressValue}>
-              {progress.videoCompleted ? `${roundedPercent}% completed` : `${roundedPercent}% / 95% required`}
-            </Text>
+            <Text style={styles.progressValue}>{progress.videoCompleted ? `${roundedPercent}% completed` : `${roundedPercent}% / 95% required`}</Text>
           </View>
-          <View style={styles.progressTrack}>
-            <View style={[styles.progressFill, { width: `${Math.min(100, roundedPercent)}%` }]} />
-          </View>
+          <View style={styles.progressTrack}><View style={[styles.progressFill, { width: `${Math.min(100, roundedPercent)}%` }]} /></View>
           <View style={styles.linearNotice}>
             <Text style={styles.linearNoticeIcon}>{progress.videoCompleted ? '🔓' : '🔒'}</Text>
             <Text style={styles.linearNoticeText}>
-              {progress.videoCompleted
-                ? 'Replay and seeking are now available for lesson review.'
-                : 'Skipping ahead is disabled during your first viewing. After reaching 95%, you may replay or skip through the video.'}
+              {progress.videoCompleted ? 'Replay and seeking are available for lesson review.' : 'Skipping ahead is disabled during the first viewing.'}
             </Text>
           </View>
         </View>
@@ -897,37 +1019,121 @@ function StudentInterventionScreen({ assignment, onBackToInbox, session }: Stude
         {progress.videoCompleted ? (
           <>
             <View style={styles.videoCompletedBanner}>
-              <Text style={styles.videoCompletedIcon}>✓</Text>
+              <Text style={styles.videoCompletedIcon}>{readOnly ? '🏆' : '✓'}</Text>
               <View style={styles.videoCompletedTextBlock}>
-                <Text style={styles.videoCompletedTitle}>Video completed — AI tutor unlocked</Text>
-                <Text style={styles.videoCompletedText}>Ask questions about {assignment.topic} below.</Text>
+                <Text style={styles.videoCompletedTitle}>{readOnly ? 'Buluhaton completed' : 'Video completed — AI tutor unlocked'}</Text>
+                <Text style={styles.videoCompletedText}>
+                  {readOnly ? `${tutorSession.masterySummary || 'You achieved the mastery requirement.'} This learning record is now read-only.` : `Ask questions about ${assignment.topic}, then take the mastery assessment.`}
+                </Text>
               </View>
             </View>
+
             {messages.map((message) => (
-              <View
-                key={message.id}
-                style={message.role === 'student' ? styles.studentMessageRow : styles.assistantMessageRow}
-              >
-                {message.role === 'assistant' ? (
-                  <View style={styles.aiAvatarSmall}><Text style={styles.aiAvatarSmallText}>AI</Text></View>
-                ) : null}
+              <View key={message.id} style={message.role === 'student' ? styles.studentMessageRow : styles.assistantMessageRow}>
+                {message.role === 'assistant' ? <View style={styles.aiAvatarSmall}><Text style={styles.aiAvatarSmallText}>AI</Text></View> : null}
                 <View style={message.role === 'student' ? styles.studentBubble : styles.assistantBubble}>
-                  <Text style={message.role === 'student' ? styles.studentMessageText : styles.assistantMessageText}>
-                    {message.content}
-                  </Text>
+                  <Text style={message.role === 'student' ? styles.studentMessageText : styles.assistantMessageText}>{message.content}</Text>
+                  {message.imageUrl ? <Image accessibilityLabel="AI tutor visualization" resizeMode="contain" source={{ uri: message.imageUrl }} style={styles.tutorVisualization} /> : null}
                   <Text style={message.role === 'student' ? styles.studentMessageTime : styles.assistantMessageTime}>
                     {new Date(message.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                   </Text>
                 </View>
               </View>
             ))}
+
+            {!tutorSession.languagePreference && !readOnly ? (
+              <View style={styles.languageChoiceCard}>
+                <Text style={styles.languageChoiceTitle}>Choose your preferred language</Text>
+                <Text style={styles.languageChoiceText}>Your choice will be remembered for this intervention. Academic terms remain in English.</Text>
+                <View style={styles.languageChoiceRow}>
+                  <AppButton disabled={isSending} title="English" onPress={() => void chooseLanguage('english')} style={styles.languageButton} />
+                  <AppButton disabled={isSending} title="Hiligaynon" onPress={() => void chooseLanguage('hiligaynon')} variant="outline" style={styles.languageButton} />
+                  <AppButton disabled={isSending} title="Mixed" onPress={() => void chooseLanguage('mixed')} variant="outline" style={styles.languageButton} />
+                </View>
+              </View>
+            ) : null}
+
+            {activeAssessment ? (
+              <View style={styles.assessmentCard}>
+                {!assessmentStarted ? (
+                  <>
+                    <Text style={styles.assessmentTitle}>15-Item Mastery Assessment</Text>
+                    <Text style={styles.assessmentInstruction}>
+                      Answer one situational multiple-choice item at a time. Your answer is saved after each item. Correctness and score will only be revealed after all 15 items are completed. You may request a general hint, but the tutor will not reveal the correct choice.
+                    </Text>
+                    <Text style={styles.assessmentAttemptLabel}>Attempt {activeAssessment.attemptNumber}</Text>
+                    <AppButton title="Begin Assessment" onPress={() => setAssessmentStarted(true)} />
+                  </>
+                ) : currentAssessmentItem ? (
+                  <>
+                    <View style={styles.assessmentProgressRow}>
+                      <Text style={styles.assessmentAttemptLabel}>Attempt {activeAssessment.attemptNumber}</Text>
+                      <Text style={styles.assessmentCounter}>Question {currentItemIndex + 1} of 15</Text>
+                    </View>
+                    <Text style={styles.assessmentQuestion}>{currentAssessmentItem.question}</Text>
+                    {(['A', 'B', 'C', 'D'] as AssessmentChoiceLabel[]).map((label) => (
+                      <Pressable
+                        accessibilityRole="button"
+                        key={label}
+                        onPress={() => setSelectedAnswer(label)}
+                        style={({ pressed }) => [
+                          styles.assessmentChoice,
+                          selectedAnswer === label && styles.assessmentChoiceSelected,
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        <Text style={[styles.assessmentChoiceLabel, selectedAnswer === label && styles.assessmentChoiceLabelSelected]}>{label}</Text>
+                        <Text style={[styles.assessmentChoiceText, selectedAnswer === label && styles.assessmentChoiceTextSelected]}>{currentAssessmentItem.choices[label]}</Text>
+                      </Pressable>
+                    ))}
+                    {assessmentHint ? <View style={styles.hintBox}><Text style={styles.hintTitle}>Tutor hint</Text><Text style={styles.hintText}>{assessmentHint}</Text></View> : null}
+                    <View style={styles.assessmentActionRow}>
+                      <AppButton disabled={isAssessmentLoading} title={isAssessmentLoading ? 'Preparing...' : 'Need a Hint'} onPress={() => void requestHint()} variant="outline" style={styles.assessmentActionButton} />
+                      <AppButton disabled={!selectedAnswer || isAssessmentLoading} title={currentItemIndex === 14 ? 'Submit Assessment' : 'Save and Continue'} onPress={() => void submitCurrentAnswer()} style={styles.assessmentActionButton} />
+                    </View>
+                  </>
+                ) : null}
+              </View>
+            ) : null}
+
+            {assessmentResult ? (
+              <View style={[styles.assessmentResultCard, assessmentResult.passed && styles.assessmentResultPassed]}>
+                <Text style={styles.assessmentResultTitle}>{assessmentResult.passed ? 'Mastery Achieved' : 'Guided Review Needed'}</Text>
+                <Text style={styles.assessmentScore}>{assessmentResult.score}/15 ({assessmentResult.percentage}%)</Text>
+                {assessmentResult.incorrectItems.length > 0 ? (
+                  <>
+                    <Text style={styles.reviewHeading}>Items to review</Text>
+                    {assessmentResult.incorrectItems.map((item) => (
+                      <View key={item.itemNumber} style={styles.reviewItem}>
+                        <Text style={styles.reviewItemTitle}>Item {item.itemNumber} · {item.skill}</Text>
+                        <Text style={styles.reviewItemText}>Your answer: {item.selectedAnswer}</Text>
+                        <Text style={styles.reviewItemText}>Correct answer: {item.correctAnswer} — {item.correctAnswerText}</Text>
+                        <Text style={styles.reviewExplanation}>{item.explanation}</Text>
+                      </View>
+                    ))}
+                  </>
+                ) : <Text style={styles.reviewExplanation}>You answered all items correctly.</Text>}
+                {!assessmentResult.passed ? (
+                  <View style={styles.assessmentActionRow}>
+                    <AppButton title="Review with Tutor" onPress={() => setAssessmentResult(undefined)} variant="outline" style={styles.assessmentActionButton} />
+                    <AppButton disabled={isAssessmentLoading} title={isAssessmentLoading ? 'Preparing...' : 'Take Another Assessment'} onPress={() => void prepareAssessment()} style={styles.assessmentActionButton} />
+                  </View>
+                ) : <Text style={styles.redirectText}>Congratulations. Returning to My Buluhaton, where this intervention will be marked Completed...</Text>}
+              </View>
+            ) : null}
+
+            {tutorSession.languagePreference && !activeAssessment && !assessmentResult && !readOnly ? (
+              <View style={styles.assessmentPromptCard}>
+                <Text style={styles.assessmentPromptTitle}>Ready to check your mastery?</Text>
+                <Text style={styles.assessmentPromptText}>Continue asking questions, or begin a new 15-item assessment when you are ready.</Text>
+                <AppButton disabled={isAssessmentLoading} title={isAssessmentLoading ? 'Generating Assessment...' : 'Start 15-Item Assessment'} onPress={() => void prepareAssessment()} />
+              </View>
+            ) : null}
+
             {isSending ? (
               <View style={styles.assistantMessageRow}>
                 <View style={styles.aiAvatarSmall}><Text style={styles.aiAvatarSmallText}>AI</Text></View>
-                <View style={styles.typingBubble}>
-                  <ActivityIndicator size="small" />
-                  <Text style={styles.typingText}>Buluhaton AI is thinking...</Text>
-                </View>
+                <View style={styles.typingBubble}><ActivityIndicator size="small" /><Text style={styles.typingText}>Buluhaton AI is thinking...</Text></View>
               </View>
             ) : null}
           </>
@@ -937,30 +1143,34 @@ function StudentInterventionScreen({ assignment, onBackToInbox, session }: Stude
 
       <View style={styles.chatComposerWrap}>
         {!progress.videoCompleted ? (
-          <View style={styles.lockedComposerNotice}>
-            <Text style={styles.lockedComposerText}>🔒 Finish watching at least 95% of the video to unlock the AI tutor.</Text>
-          </View>
+          <View style={styles.lockedComposerNotice}><Text style={styles.lockedComposerText}>🔒 Finish watching at least 95% of the video to unlock the AI tutor.</Text></View>
+        ) : !tutorSession.languagePreference && !readOnly ? (
+          <View style={styles.lockedComposerNotice}><Text style={styles.lockedComposerText}>Choose your preferred language before sending a message.</Text></View>
+        ) : activeAssessment ? (
+          <View style={styles.lockedComposerNotice}><Text style={styles.lockedComposerText}>Assessment mode is active. Answer the current item or request a general hint.</Text></View>
+        ) : readOnly ? (
+          <View style={styles.lockedComposerNotice}><Text style={styles.lockedComposerText}>🏆 This completed intervention is read-only. You may still review the video and conversation.</Text></View>
         ) : null}
         <View style={styles.chatComposerRow}>
           <TextInput
             accessibilityLabel="Message Buluhaton AI"
-            editable={progress.videoCompleted && !isSending}
+            editable={progress.videoCompleted && Boolean(tutorSession.languagePreference) && !isSending && !activeAssessment && !readOnly}
             multiline
             onChangeText={setMessageText}
             onSubmitEditing={() => void sendMessage()}
-            placeholder={progress.videoCompleted ? 'Ask Buluhaton AI about this lesson...' : 'Chat is locked until the video is completed'}
+            placeholder={readOnly ? 'Intervention completed' : progress.videoCompleted ? 'Ask Buluhaton AI about this lesson...' : 'Chat is locked until the video is completed'}
             placeholderTextColor={colors.muted}
-            style={[styles.chatInput, !progress.videoCompleted && styles.chatInputLocked]}
+            style={[styles.chatInput, (!progress.videoCompleted || activeAssessment || readOnly) && styles.chatInputLocked]}
             value={messageText}
           />
           <Pressable
             accessibilityLabel="Send message"
             accessibilityRole="button"
-            disabled={!progress.videoCompleted || !messageText.trim() || isSending}
+            disabled={!progress.videoCompleted || !tutorSession.languagePreference || !messageText.trim() || isSending || Boolean(activeAssessment) || readOnly}
             onPress={() => void sendMessage()}
             style={({ pressed }) => [
               styles.sendButton,
-              (!progress.videoCompleted || !messageText.trim() || isSending) && styles.sendButtonDisabled,
+              (!progress.videoCompleted || !tutorSession.languagePreference || !messageText.trim() || isSending || activeAssessment || readOnly) && styles.sendButtonDisabled,
               pressed && styles.pressed,
             ]}
           >
@@ -1795,6 +2005,228 @@ const styles = StyleSheet.create({
     color: colors.surface,
     fontSize: 13,
     fontWeight: '900',
+  },
+  tutorVisualization: {
+    borderRadius: radii.md,
+    height: 280,
+    marginTop: spacing.md,
+    width: '100%',
+  },
+  languageChoiceCard: {
+    backgroundColor: '#eff6ff',
+    borderColor: '#93c5fd',
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    marginVertical: spacing.md,
+    padding: spacing.lg,
+  },
+  languageChoiceTitle: {
+    color: colors.text,
+    fontSize: 16,
+    fontWeight: '900',
+  },
+  languageChoiceText: {
+    color: colors.muted,
+    fontSize: 13,
+    lineHeight: 19,
+    marginTop: spacing.xs,
+  },
+  languageChoiceRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
+    marginTop: spacing.md,
+  },
+  languageButton: {
+    flexGrow: 1,
+    minWidth: 110,
+  },
+  assessmentCard: {
+    backgroundColor: colors.surface,
+    borderColor: '#60a5fa',
+    borderRadius: radii.lg,
+    borderWidth: 2,
+    marginVertical: spacing.md,
+    padding: spacing.lg,
+  },
+  assessmentTitle: {
+    color: colors.primaryDark,
+    fontSize: 20,
+    fontWeight: '900',
+  },
+  assessmentInstruction: {
+    color: colors.text,
+    fontSize: 14,
+    lineHeight: 21,
+    marginVertical: spacing.md,
+  },
+  assessmentAttemptLabel: {
+    color: colors.primaryDark,
+    fontSize: 13,
+    fontWeight: '900',
+    marginBottom: spacing.md,
+  },
+  assessmentProgressRow: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+  },
+  assessmentCounter: {
+    color: colors.muted,
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  assessmentQuestion: {
+    color: colors.text,
+    fontSize: 17,
+    fontWeight: '800',
+    lineHeight: 25,
+    marginBottom: spacing.md,
+  },
+  assessmentChoice: {
+    alignItems: 'flex-start',
+    backgroundColor: '#f8fafc',
+    borderColor: colors.border,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: spacing.md,
+    marginBottom: spacing.sm,
+    padding: spacing.md,
+  },
+  assessmentChoiceSelected: {
+    backgroundColor: colors.primaryDark,
+    borderColor: colors.primaryDark,
+  },
+  assessmentChoiceLabel: {
+    color: colors.primaryDark,
+    fontSize: 14,
+    fontWeight: '900',
+  },
+  assessmentChoiceLabelSelected: {
+    color: colors.surface,
+  },
+  assessmentChoiceText: {
+    color: colors.text,
+    flex: 1,
+    fontSize: 14,
+    lineHeight: 20,
+  },
+  assessmentChoiceTextSelected: {
+    color: colors.surface,
+  },
+  hintBox: {
+    backgroundColor: '#fffbeb',
+    borderColor: '#fbbf24',
+    borderRadius: radii.md,
+    borderWidth: 1,
+    marginVertical: spacing.md,
+    padding: spacing.md,
+  },
+  hintTitle: {
+    color: '#92400e',
+    fontSize: 13,
+    fontWeight: '900',
+  },
+  hintText: {
+    color: '#78350f',
+    fontSize: 13,
+    lineHeight: 20,
+    marginTop: spacing.xs,
+  },
+  assessmentActionRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
+    marginTop: spacing.md,
+  },
+  assessmentActionButton: {
+    flexGrow: 1,
+    minWidth: 150,
+  },
+  assessmentResultCard: {
+    backgroundColor: '#fff7ed',
+    borderColor: '#fb923c',
+    borderRadius: radii.lg,
+    borderWidth: 2,
+    marginVertical: spacing.md,
+    padding: spacing.lg,
+  },
+  assessmentResultPassed: {
+    backgroundColor: '#ecfdf5',
+    borderColor: '#10b981',
+  },
+  assessmentResultTitle: {
+    color: colors.text,
+    fontSize: 20,
+    fontWeight: '900',
+  },
+  assessmentScore: {
+    color: colors.primaryDark,
+    fontSize: 24,
+    fontWeight: '900',
+    marginVertical: spacing.sm,
+  },
+  reviewHeading: {
+    color: colors.text,
+    fontSize: 15,
+    fontWeight: '900',
+    marginBottom: spacing.sm,
+    marginTop: spacing.md,
+  },
+  reviewItem: {
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    marginBottom: spacing.sm,
+    padding: spacing.md,
+  },
+  reviewItemTitle: {
+    color: colors.text,
+    fontSize: 13,
+    fontWeight: '900',
+  },
+  reviewItemText: {
+    color: colors.muted,
+    fontSize: 12,
+    marginTop: 4,
+  },
+  reviewExplanation: {
+    color: colors.text,
+    fontSize: 13,
+    lineHeight: 19,
+    marginTop: spacing.sm,
+  },
+  redirectText: {
+    color: '#047857',
+    fontSize: 13,
+    fontWeight: '800',
+    lineHeight: 19,
+    marginTop: spacing.md,
+  },
+  assessmentPromptCard: {
+    backgroundColor: '#eef2ff',
+    borderColor: '#818cf8',
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    marginVertical: spacing.md,
+    padding: spacing.lg,
+  },
+  assessmentPromptTitle: {
+    color: colors.text,
+    fontSize: 16,
+    fontWeight: '900',
+  },
+  assessmentPromptText: {
+    color: colors.muted,
+    fontSize: 13,
+    lineHeight: 19,
+    marginBottom: spacing.md,
+    marginTop: spacing.xs,
+  },
+  completedBadge: {
+    backgroundColor: '#047857',
   },
   pressed: {
     opacity: 0.86,

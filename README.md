@@ -339,3 +339,64 @@ Student code is no longer required for manual enrollment.
 - Intervention QR generation was removed from **Your Interventions**.
 - QR generation is now attached to each class in **My Classes**.
 - **My Classes** and **My Students** include a Back button to return to the school-year selection screen.
+
+## AI Tutor Mastery Workflow v2.0
+
+This version restructures Buluhaton AI into a guided Senior High School tutor with:
+
+- teacher-like, patient, professional, non-judgmental responses;
+- direct responses limited to 200 words;
+- competency-aligned scaffolding and feedback;
+- English, Hiligaynon, or mixed-language preference per intervention;
+- active-learning prompts, hints, skill-gap identification, and proactive next steps;
+- optional AI-generated educational visuals when a learner explicitly asks for an image or diagram;
+- automatic 15-item situational multiple-choice assessments;
+- one item at a time with no correctness revealed until the attempt is finished;
+- 13/15 mastery threshold;
+- automatic remediation and fresh assessments until mastery is reached;
+- read-only completed interventions;
+- live Supabase results in Admin Analytics and Class Results.
+
+### Required Supabase database update
+
+Run the complete file below in **Supabase Dashboard -> SQL Editor**:
+
+```text
+supabase/schema.sql
+```
+
+It adds:
+
+- `student_tutor_sessions`
+- `assessment_attempts`
+- `assessment_items`
+- mastery fields on `student_intervention_progress`
+- image/metadata fields on `ai_conversation_messages`
+- the public `tutor-visuals` Storage bucket
+
+### Redeploy the AI tutor Edge Function
+
+```powershell
+npx supabase login
+npx supabase link --project-ref YOUR_PROJECT_REF
+npx supabase secrets set OPENAI_API_KEY="YOUR_OPENAI_API_KEY"
+npx supabase secrets set OPENAI_MODEL="gpt-4.1-mini"
+npx supabase secrets set OPENAI_IMAGE_MODEL="gpt-image-1"
+npx supabase functions deploy ai-tutor
+```
+
+`OPENAI_IMAGE_MODEL` is optional. It is used only when a learner explicitly requests an actual image or diagram.
+
+### Start the application
+
+Restore your working `.env` file, then run:
+
+```powershell
+npm install
+npx expo start -c
+```
+
+### Validation performed
+
+- `npm run typecheck`
+- Expo web export

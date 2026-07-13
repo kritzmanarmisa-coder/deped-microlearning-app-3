@@ -228,3 +228,101 @@ create index if not exists student_records_owner_email_lookup_idx
   where email is not null and btrim(email) <> '';
 
 notify pgrst, 'reload schema';
+
+-- Buluhaton AI tutor mastery workflow (v2.0)
+alter table public.ai_conversation_messages add column if not exists image_url text;
+alter table public.ai_conversation_messages add column if not exists message_type text not null default 'text';
+alter table public.ai_conversation_messages add column if not exists metadata jsonb not null default '{}'::jsonb;
+
+alter table public.student_intervention_progress add column if not exists mastery_completed boolean not null default false;
+alter table public.student_intervention_progress add column if not exists mastery_completed_at timestamptz;
+alter table public.student_intervention_progress add column if not exists latest_score integer;
+alter table public.student_intervention_progress add column if not exists assessment_attempt_count integer not null default 0;
+
+create table if not exists public.student_tutor_sessions (
+  id uuid primary key default gen_random_uuid(),
+  profile_id uuid not null references public.profiles(id) on delete cascade,
+  class_id uuid not null references public.class_records(id) on delete cascade,
+  intervention_id uuid not null references public.interventions(id) on delete cascade,
+  language_preference text check (language_preference in ('english', 'hiligaynon', 'mixed')),
+  stage text not null default 'language_selection' check (stage in ('language_selection', 'questions', 'assessment', 'remediation', 'completed')),
+  completed boolean not null default false,
+  completed_at timestamptz,
+  mastery_score integer,
+  mastery_summary text,
+  skill_gaps jsonb not null default '[]'::jsonb,
+  assessment_attempt_count integer not null default 0,
+  prompt_version text not null default 'buluhaton-tutor-v2.0',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique(profile_id, class_id, intervention_id)
+);
+
+create table if not exists public.assessment_attempts (
+  id uuid primary key default gen_random_uuid(),
+  tutor_session_id uuid not null references public.student_tutor_sessions(id) on delete cascade,
+  profile_id uuid not null references public.profiles(id) on delete cascade,
+  class_id uuid not null references public.class_records(id) on delete cascade,
+  intervention_id uuid not null references public.interventions(id) on delete cascade,
+  attempt_number integer not null,
+  status text not null default 'in_progress' check (status in ('in_progress', 'completed', 'passed')),
+  score integer,
+  total_items integer not null default 15,
+  percentage numeric(5,2),
+  skill_gaps jsonb not null default '[]'::jsonb,
+  prompt_version text not null default 'buluhaton-tutor-v2.0',
+  started_at timestamptz not null default now(),
+  completed_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique(tutor_session_id, attempt_number)
+);
+
+create table if not exists public.assessment_items (
+  id uuid primary key default gen_random_uuid(),
+  attempt_id uuid not null references public.assessment_attempts(id) on delete cascade,
+  item_number integer not null,
+  question text not null,
+  choices jsonb not null,
+  correct_answer text not null check (correct_answer in ('A', 'B', 'C', 'D')),
+  explanation text not null,
+  skill text not null,
+  student_answer text check (student_answer in ('A', 'B', 'C', 'D')),
+  is_correct boolean,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique(attempt_id, item_number)
+);
+
+create index if not exists student_tutor_sessions_lookup_idx
+  on public.student_tutor_sessions(profile_id, class_id, intervention_id);
+create index if not exists student_tutor_sessions_class_idx
+  on public.student_tutor_sessions(class_id, completed);
+create index if not exists assessment_attempts_session_idx
+  on public.assessment_attempts(tutor_session_id, attempt_number);
+create index if not exists assessment_attempts_class_profile_idx
+  on public.assessment_attempts(class_id, profile_id, completed_at);
+create index if not exists assessment_items_attempt_idx
+  on public.assessment_items(attempt_id, item_number);
+
+alter table public.student_tutor_sessions disable row level security;
+alter table public.assessment_attempts disable row level security;
+alter table public.assessment_items disable row level security;
+grant all on table public.student_tutor_sessions to anon, authenticated;
+grant all on table public.assessment_attempts to anon, authenticated;
+grant all on table public.assessment_items to anon, authenticated;
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('tutor-visuals', 'tutor-visuals', true, 10485760, array['image/png', 'image/jpeg', 'image/webp'])
+on conflict (id) do update set
+  public = excluded.public,
+  file_size_limit = excluded.file_size_limit,
+  allowed_mime_types = excluded.allowed_mime_types;
+
+drop policy if exists "public read tutor visuals" on storage.objects;
+create policy "public read tutor visuals"
+on storage.objects for select
+to public
+using (bucket_id = 'tutor-visuals');
+
+notify pgrst, 'reload schema';

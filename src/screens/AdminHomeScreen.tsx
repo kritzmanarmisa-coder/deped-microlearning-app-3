@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as Clipboard from 'expo-clipboard';
 import * as DocumentPicker from 'expo-document-picker';
-import { Alert, Dimensions, Image, Linking, Modal, Platform, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Dimensions, Image, Linking, Modal, Platform, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { AppButton } from '../components/AppButton';
 import { AppTextInput } from '../components/AppTextInput';
 import { InfoCard } from '../components/InfoCard';
@@ -22,7 +22,9 @@ import {
   createStudentRecord,
   deleteClassRecord,
   deleteStudentRecord,
+  getAdminLearningAnalytics,
   getAdminProfile,
+  getClassLearningResults,
   getClassRecords,
   getSchoolYear,
   getStudentRecords,
@@ -1270,6 +1272,30 @@ type AnalyticsScreenProps = {
 function AnalyticsScreen({ interventions, subjects, onBackToDashboard }: AnalyticsScreenProps) {
   const fileCount = interventions.filter((intervention) => intervention.videoSourceType === 'file').length;
   const linkCount = interventions.filter((intervention) => intervention.videoSourceType === 'link').length;
+  const [learningAnalytics, setLearningAnalytics] = useState({
+    totalAttempts: 0,
+    completedLearners: 0,
+    inProgressLearners: 0,
+    averagePercentage: 0,
+  });
+  const [isLoadingAnalytics, setIsLoadingAnalytics] = useState(true);
+  const [analyticsError, setAnalyticsError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    setIsLoadingAnalytics(true);
+    getAdminLearningAnalytics()
+      .then((data) => {
+        if (active) setLearningAnalytics(data);
+      })
+      .catch((error) => {
+        if (active) setAnalyticsError(error instanceof Error ? error.message : 'Unable to load learning analytics.');
+      })
+      .finally(() => {
+        if (active) setIsLoadingAnalytics(false);
+      });
+    return () => { active = false; };
+  }, []);
 
   return (
     <>
@@ -1277,14 +1303,27 @@ function AnalyticsScreen({ interventions, subjects, onBackToDashboard }: Analyti
         eyebrow="Analytics"
         onBackToDashboard={onBackToDashboard}
         title="Intervention Summary"
-        subtitle="This summary reads from Supabase and will later include live video timing, AI questions, and exam scores."
+        subtitle="Review current intervention records and live mastery-assessment results saved in Supabase."
       />
 
-      <InfoCard title="Current Local Data" description="These counts come from interventions saved in Supabase." badge="Preview">
+      <InfoCard title="Intervention Records" description="These counts come from interventions saved in Supabase." badge="Live">
         <InfoRow label="Total Interventions" value={String(interventions.length)} />
         <InfoRow label="Uploaded Video Files" value={String(fileCount)} />
         <InfoRow label="Attached Video Links" value={String(linkCount)} />
         <InfoRow label="Subjects" value={String(subjects.length)} />
+      </InfoCard>
+
+      <InfoCard title="Learner Mastery" description="These values use actual AI-tutor assessment attempts and completion records." badge="Supabase">
+        {isLoadingAnalytics ? <ActivityIndicator size="small" /> : null}
+        {analyticsError ? <Text style={styles.emptyText}>{analyticsError}</Text> : null}
+        {!isLoadingAnalytics && !analyticsError ? (
+          <>
+            <InfoRow label="Assessment Attempts" value={String(learningAnalytics.totalAttempts)} />
+            <InfoRow label="Completed Learners" value={String(learningAnalytics.completedLearners)} />
+            <InfoRow label="In-progress Learners" value={String(learningAnalytics.inProgressLearners)} />
+            <InfoRow label="Average Assessment Rating" value={`${learningAnalytics.averagePercentage}%`} />
+          </>
+        ) : null}
       </InfoCard>
     </>
   );
@@ -1927,11 +1966,37 @@ type ClassDownloadScreenProps = SchoolYearPageProps & {
   onBack: () => void;
 };
 
-function ClassDownloadScreen({ classRecord, interventions, schoolYear, onBackToDashboard, students, onBack }: ClassDownloadScreenProps) {
+function ClassDownloadScreen({ classRecord, interventions, schoolYear, onBackToDashboard, students: _students, onBack }: ClassDownloadScreenProps) {
   const intervention = getClassIntervention(classRecord, interventions);
-  const selectedStudents = students.filter((student) => classRecord.studentIds.includes(student.id));
-  const summaryRows = makeLearnerSummaryRows(selectedStudents, intervention?.topic ?? classRecord.interventionTopic);
+  const [summaryRows, setSummaryRows] = useState<LearnerSummaryRow[]>([]);
+  const [isLoadingResults, setIsLoadingResults] = useState(true);
+  const [resultsError, setResultsError] = useState('');
   const [conversationPreview, setConversationPreview] = useState<LearnerSummaryRow | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setIsLoadingResults(true);
+    setResultsError('');
+    getClassLearningResults(classRecord.id)
+      .then((rows) => {
+        if (!active) return;
+        setSummaryRows(rows.map((row) => ({
+          conversation: row.conversation,
+          lrn: row.lrn,
+          learnerName: row.learnerName,
+          numberOfTakes: row.numberOfTakes,
+          rating: row.rating,
+          remarks: row.remarks,
+        })));
+      })
+      .catch((error) => {
+        if (active) setResultsError(error instanceof Error ? error.message : 'Unable to load class results.');
+      })
+      .finally(() => {
+        if (active) setIsLoadingResults(false);
+      });
+    return () => { active = false; };
+  }, [classRecord.id]);
 
   async function handleDownloadResult() {
     const topic = intervention?.topic ?? classRecord.interventionTopic;
@@ -1977,10 +2042,12 @@ function ClassDownloadScreen({ classRecord, interventions, schoolYear, onBackToD
         <InfoRow label="Date Created" value={new Date(classRecord.createdAt).toLocaleString()} />
       </InfoCard>
 
-      <InfoCard title="Learner Summary" description="Prototype data is shown for now. The Supabase version will replace this with actual exam takes, ratings, remarks, and AI tutor conversations.">
-        {summaryRows.length === 0 ? (
+      <InfoCard title="Learner Summary" description="These results use actual assessment attempts, mastery status, and AI tutor conversations saved in Supabase.">
+        {isLoadingResults ? <ActivityIndicator size="small" /> : null}
+        {resultsError ? <Text style={styles.emptyText}>{resultsError}</Text> : null}
+        {!isLoadingResults && !resultsError && summaryRows.length === 0 ? (
           <Text style={styles.emptyText}>No students were selected for this class.</Text>
-        ) : (
+        ) : !isLoadingResults && !resultsError ? (
           <ScrollView horizontal showsHorizontalScrollIndicator>
             <View style={styles.resultTable}>
               <View style={[styles.resultTableRow, styles.resultTableHeaderRow]}>
@@ -2005,7 +2072,7 @@ function ClassDownloadScreen({ classRecord, interventions, schoolYear, onBackToD
               ))}
             </View>
           </ScrollView>
-        )}
+        ) : null}
       </InfoCard>
 
       <View style={styles.bottomActionBar}>

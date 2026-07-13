@@ -319,3 +319,136 @@ export async function deleteClassRecord(classId: string): Promise<void> {
     throw new Error(error.message || 'Unable to delete class.');
   }
 }
+
+export type ClassLearningResult = {
+  studentRecordId: string;
+  profileId?: string;
+  lrn: string;
+  learnerName: string;
+  numberOfTakes: number;
+  score?: number;
+  percentage?: number;
+  rating: string;
+  remarks: 'Completed' | 'In-progress';
+  conversation: Array<{ speaker: string; text: string }>;
+};
+
+export type AdminLearningAnalytics = {
+  totalAttempts: number;
+  completedLearners: number;
+  inProgressLearners: number;
+  averagePercentage: number;
+};
+
+function ratingLabel(score?: number) {
+  if (score == null) return 'No score yet';
+  const percentage = Math.round((score / 15) * 100);
+  if (percentage >= 96) return `${percentage}% - Mastered`;
+  if (percentage >= 90) return `${percentage}% - Very Proficient`;
+  if (percentage >= 85) return `${percentage}% - Proficient`;
+  return `${percentage}% - In-progress`;
+}
+
+export async function getClassLearningResults(classId: string): Promise<ClassLearningResult[]> {
+  const client = requireSupabase();
+  const { data: membershipRows, error: membershipError } = await client
+    .from('class_students')
+    .select('student_id')
+    .eq('class_id', classId);
+  if (membershipError) throw new Error(membershipError.message || 'Unable to load class members.');
+
+  const studentIds = (membershipRows ?? []).map((row: any) => row.student_id);
+  if (studentIds.length === 0) return [];
+
+  const { data: studentRows, error: studentError } = await client
+    .from('student_records')
+    .select('id, profile_id, student_code, full_name, email')
+    .in('id', studentIds);
+  if (studentError) throw new Error(studentError.message || 'Unable to load class learners.');
+
+  const profileIds = (studentRows ?? []).map((row: any) => row.profile_id).filter(Boolean);
+  const [{ data: sessionRows, error: sessionError }, { data: attemptRows, error: attemptError }, { data: messageRows, error: messageError }] = await Promise.all([
+    profileIds.length > 0
+      ? client.from('student_tutor_sessions').select('profile_id, completed, mastery_score, assessment_attempt_count').eq('class_id', classId).in('profile_id', profileIds)
+      : Promise.resolve({ data: [], error: null } as any),
+    profileIds.length > 0
+      ? client.from('assessment_attempts').select('profile_id, attempt_number, score, percentage, status, completed_at').eq('class_id', classId).in('profile_id', profileIds).order('attempt_number', { ascending: true })
+      : Promise.resolve({ data: [], error: null } as any),
+    profileIds.length > 0
+      ? client.from('ai_conversation_messages').select('profile_id, role, content, created_at').eq('class_id', classId).in('profile_id', profileIds).order('created_at', { ascending: true })
+      : Promise.resolve({ data: [], error: null } as any),
+  ]);
+
+  if (sessionError) throw new Error(sessionError.message || 'Unable to load learner mastery status.');
+  if (attemptError) throw new Error(attemptError.message || 'Unable to load assessment attempts.');
+  if (messageError) throw new Error(messageError.message || 'Unable to load AI conversations.');
+
+  const sessionMap = new Map((sessionRows ?? []).map((row: any) => [row.profile_id, row]));
+  const attemptsByProfile = new Map<string, any[]>();
+  for (const row of attemptRows ?? []) {
+    const list = attemptsByProfile.get((row as any).profile_id) || [];
+    list.push(row);
+    attemptsByProfile.set((row as any).profile_id, list);
+  }
+  const messagesByProfile = new Map<string, any[]>();
+  for (const row of messageRows ?? []) {
+    const list = messagesByProfile.get((row as any).profile_id) || [];
+    list.push(row);
+    messagesByProfile.set((row as any).profile_id, list);
+  }
+
+  return (studentRows ?? []).map((student: any) => {
+    const profileId = student.profile_id || undefined;
+    const attempts = profileId ? attemptsByProfile.get(profileId) || [] : [];
+    const scoredAttempts = attempts.filter((attempt) => attempt.score != null);
+    const latestAttempt = scoredAttempts.length > 0 ? scoredAttempts[scoredAttempts.length - 1] : undefined;
+    const tutorSession = profileId ? sessionMap.get(profileId) as any : undefined;
+    const score = latestAttempt?.score == null ? undefined : Number(latestAttempt.score);
+    const conversation = profileId
+      ? (messagesByProfile.get(profileId) || []).map((message) => ({
+          speaker: message.role === 'assistant' ? 'AI Tutor' : student.full_name,
+          text: message.content,
+        }))
+      : [];
+
+    return {
+      studentRecordId: student.id,
+      profileId,
+      lrn: student.student_code || student.email || 'Not assigned',
+      learnerName: student.full_name,
+      numberOfTakes: attempts.length,
+      score,
+      percentage: latestAttempt?.percentage == null ? undefined : Number(latestAttempt.percentage),
+      rating: ratingLabel(score),
+      remarks: tutorSession?.completed ? 'Completed' : 'In-progress',
+      conversation,
+    };
+  });
+}
+
+export async function getAdminLearningAnalytics(): Promise<AdminLearningAnalytics> {
+  const client = requireSupabase();
+  const { data: classes, error: classError } = await client
+    .from('class_records')
+    .select('id')
+    .eq('owner_profile_id', ownerId());
+  if (classError) throw new Error(classError.message || 'Unable to load analytics classes.');
+  const classIds = (classes ?? []).map((row: any) => row.id);
+  if (classIds.length === 0) return { totalAttempts: 0, completedLearners: 0, inProgressLearners: 0, averagePercentage: 0 };
+
+  const [{ data: attempts, error: attemptError }, { data: sessions, error: sessionError }] = await Promise.all([
+    client.from('assessment_attempts').select('percentage').in('class_id', classIds).not('score', 'is', null),
+    client.from('student_tutor_sessions').select('completed').in('class_id', classIds),
+  ]);
+  if (attemptError) throw new Error(attemptError.message || 'Unable to load assessment analytics.');
+  if (sessionError) throw new Error(sessionError.message || 'Unable to load mastery analytics.');
+
+  const percentages = (attempts ?? []).map((row: any) => Number(row.percentage || 0));
+  const completedLearners = (sessions ?? []).filter((row: any) => row.completed).length;
+  return {
+    totalAttempts: percentages.length,
+    completedLearners,
+    inProgressLearners: Math.max(0, (sessions ?? []).length - completedLearners),
+    averagePercentage: percentages.length ? Math.round(percentages.reduce((sum, value) => sum + value, 0) / percentages.length) : 0,
+  };
+}
