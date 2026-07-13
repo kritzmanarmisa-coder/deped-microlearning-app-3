@@ -36,7 +36,6 @@ import {
 } from '../services/adminDataService';
 import { AdminSession } from '../types/auth';
 import { Intervention, InterventionInput, Subject, VideoSourceType } from '../types/intervention';
-import { downloadClassResultDocx } from '../utils/classResultDocx';
 import { normalizeText } from '../utils/validation';
 
 const MAX_VIDEO_BYTES = 1024 * 1024 * 1024;
@@ -2109,27 +2108,10 @@ function ClassDownloadScreen({ classRecord, interventions, schoolYear, onBackToD
 
   async function handleDownloadResult() {
     const topic = intervention?.topic ?? classRecord.interventionTopic;
+    const htmlDocument = buildClassResultWordDocument({ classRecord, schoolYear, topic, rows: summaryRows });
 
     if (Platform.OS === 'web') {
-      try {
-        await downloadClassResultDocx({
-          section: classRecord.section,
-          topic,
-          schoolYear: formatSchoolYear(schoolYear),
-          dateCreated: new Date(classRecord.createdAt).toLocaleString(),
-          learners: summaryRows.map((row) => ({
-            lrn: row.lrn,
-            learnerName: row.learnerName,
-            numberOfTakes: row.numberOfTakes,
-            rating: row.rating,
-            remarks: row.remarks,
-            hasConversation: row.conversation.length > 0,
-            performanceFeedback: row.performanceFeedback,
-          })),
-        }, `${classRecord.section.replace(/[^a-z0-9]+/gi, '-')}-results.docx`);
-      } catch (error) {
-        Alert.alert('Download failed', error instanceof Error ? error.message : 'Unable to generate the DOCX result.');
-      }
+      downloadWordHtml(htmlDocument, `${classRecord.section.replace(/[^a-z0-9]+/gi, '-')}-results.doc`);
       return;
     }
 
