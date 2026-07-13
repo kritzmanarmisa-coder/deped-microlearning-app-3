@@ -345,3 +345,209 @@ export async function logStudentPortalEvent(
     throw new Error(error.message || 'Unable to save the student activity log.');
   }
 }
+
+export type ClassJoinPreview = {
+  classId: string;
+  classSection: string;
+  schoolYearKey: string;
+  interventionId: string;
+  interventionTopic: string;
+  ownerProfileId: string;
+  alreadyEnrolled: boolean;
+};
+
+type ClassJoinRow = {
+  id: string;
+  owner_profile_id: string;
+  section: string;
+  school_year_key: string;
+  intervention_id: string | null;
+  intervention_topic: string;
+  join_enabled: boolean;
+};
+
+async function getClassByJoinToken(joinToken: string): Promise<ClassJoinRow> {
+  const client = requireSupabase();
+  const token = joinToken.trim();
+
+  if (!token) {
+    throw new Error('The class QR link is incomplete. Please scan it again.');
+  }
+
+  const { data, error } = await client
+    .from('class_records')
+    .select('id, owner_profile_id, section, school_year_key, intervention_id, intervention_topic, join_enabled')
+    .eq('join_token', token)
+    .maybeSingle<ClassJoinRow>();
+
+  if (error) {
+    throw new Error(error.message || 'Unable to verify the class QR link.');
+  }
+
+  if (!data || !data.join_enabled || !data.intervention_id) {
+    throw new Error('This class QR link is no longer available. Ask your teacher for a new QR code.');
+  }
+
+  return data;
+}
+
+async function findEnrollmentStudentRecord(
+  session: StudentSession,
+  classRecord: ClassJoinRow,
+): Promise<{ id: string; fullName: string } | null> {
+  const client = requireSupabase();
+  const profileId = ensureProfileId(session);
+  const email = normalizeEmail(session.email);
+
+  const { data, error } = await client
+    .from('student_records')
+    .select('id, full_name, profile_id, email')
+    .eq('owner_profile_id', classRecord.owner_profile_id)
+    .or(`profile_id.eq.${profileId},email.ilike.${email}`);
+
+  if (error) {
+    throw new Error(error.message || 'Unable to check your class enrollment.');
+  }
+
+  const rows = (data ?? []) as Array<{ id: string; full_name: string; profile_id: string | null; email: string | null }>;
+  if (rows.length === 0) {
+    return null;
+  }
+
+  const matched = rows[0];
+  return { id: matched.id, fullName: matched.full_name };
+}
+
+export async function getClassJoinPreview(
+  session: StudentSession,
+  joinToken: string,
+): Promise<ClassJoinPreview> {
+  const client = requireSupabase();
+  const classRecord = await getClassByJoinToken(joinToken);
+  const studentRecord = await findEnrollmentStudentRecord(session, classRecord);
+  let alreadyEnrolled = false;
+
+  if (studentRecord) {
+    const { data, error } = await client
+      .from('class_students')
+      .select('class_id')
+      .eq('class_id', classRecord.id)
+      .eq('student_id', studentRecord.id)
+      .maybeSingle();
+
+    if (error) {
+      throw new Error(error.message || 'Unable to check your class membership.');
+    }
+    alreadyEnrolled = Boolean(data);
+  }
+
+  return {
+    classId: classRecord.id,
+    classSection: classRecord.section,
+    schoolYearKey: classRecord.school_year_key,
+    interventionId: classRecord.intervention_id!,
+    interventionTopic: classRecord.intervention_topic,
+    ownerProfileId: classRecord.owner_profile_id,
+    alreadyEnrolled,
+  };
+}
+
+export async function joinClassFromQr(
+  session: StudentSession,
+  joinToken: string,
+  fullName: string,
+): Promise<ClassJoinPreview> {
+  const client = requireSupabase();
+  const profileId = ensureProfileId(session);
+  const email = normalizeEmail(session.email);
+  const cleanedName = fullName.trim();
+  const classRecord = await getClassByJoinToken(joinToken);
+
+  if (!cleanedName) {
+    throw new Error('Please enter your full name before joining the class.');
+  }
+
+  let studentRecord = await findEnrollmentStudentRecord(session, classRecord);
+
+  if (studentRecord) {
+    const { error: updateError } = await client
+      .from('student_records')
+      .update({
+        profile_id: profileId,
+        full_name: cleanedName,
+        email,
+        section: classRecord.section,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', studentRecord.id);
+
+    if (updateError) {
+      throw new Error(updateError.message || 'Unable to update your student record.');
+    }
+  } else {
+    const { data, error } = await client
+      .from('student_records')
+      .insert({
+        owner_profile_id: classRecord.owner_profile_id,
+        profile_id: profileId,
+        student_code: null,
+        full_name: cleanedName,
+        email,
+        section: classRecord.section,
+      })
+      .select('id, full_name')
+      .single();
+
+    if (error || !data) {
+      throw new Error(error?.message || 'Unable to create your student record.');
+    }
+    studentRecord = { id: data.id, fullName: data.full_name };
+  }
+
+  const { error: enrollmentError } = await client
+    .from('class_students')
+    .upsert(
+      { class_id: classRecord.id, student_id: studentRecord.id },
+      { onConflict: 'class_id,student_id', ignoreDuplicates: true },
+    );
+
+  if (enrollmentError) {
+    throw new Error(enrollmentError.message || 'Unable to enroll you in the class.');
+  }
+
+  const { error: profileError } = await client
+    .from('profiles')
+    .update({
+      display_name: cleanedName,
+      section: classRecord.section,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', profileId);
+
+  if (profileError) {
+    throw new Error(profileError.message || 'You joined the class, but your student profile could not be updated.');
+  }
+
+  await client.from('activity_logs').insert({
+    profile_id: profileId,
+    event_type: 'class_joined_via_qr',
+    event_value: classRecord.id,
+    metadata: {
+      class_id: classRecord.id,
+      intervention_id: classRecord.intervention_id,
+      section: classRecord.section,
+      school_year_key: classRecord.school_year_key,
+      email,
+    },
+  });
+
+  return {
+    classId: classRecord.id,
+    classSection: classRecord.section,
+    schoolYearKey: classRecord.school_year_key,
+    interventionId: classRecord.intervention_id!,
+    interventionTopic: classRecord.intervention_topic,
+    ownerProfileId: classRecord.owner_profile_id,
+    alreadyEnrolled: true,
+  };
+}

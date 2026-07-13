@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Linking from 'expo-linking';
 import { StatusBar } from 'expo-status-bar';
 import { ActivityIndicator, Platform, View } from 'react-native';
@@ -13,6 +14,8 @@ import {
 } from './src/services/authService';
 import { Session } from './src/types/auth';
 
+const PENDING_CLASS_JOIN_TOKEN_KEY = 'buluhaton-ai-pending-class-join-token';
+
 function getCurrentWebUrl() {
   if (Platform.OS === 'web' && typeof window !== 'undefined') {
     return window.location.href;
@@ -25,17 +28,43 @@ function hasOAuthCallbackParams(url: string | null) {
   return Boolean(url && (url.includes('code=') || url.includes('access_token=') || url.includes('error_description=')));
 }
 
+function extractClassJoinToken(url: string | null) {
+  if (!url) {
+    return null;
+  }
+
+  const match = url.match(/join-class\/([^?/#]+)/i);
+  return match?.[1] ? decodeURIComponent(match[1]) : null;
+}
+
 export default function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [isRestoringSession, setIsRestoringSession] = useState(true);
+  const [pendingClassJoinToken, setPendingClassJoinToken] = useState<string | null>(null);
 
   useEffect(() => {
     let isMounted = true;
 
+    async function rememberJoinToken(token: string | null) {
+      if (!token) {
+        return;
+      }
+      await AsyncStorage.setItem(PENDING_CLASS_JOIN_TOKEN_KEY, token);
+      if (isMounted) {
+        setPendingClassJoinToken(token);
+      }
+    }
+
     async function restoreSession() {
       try {
+        const savedJoinToken = await AsyncStorage.getItem(PENDING_CLASS_JOIN_TOKEN_KEY);
+        if (savedJoinToken && isMounted) {
+          setPendingClassJoinToken(savedJoinToken);
+        }
+
         const webUrl = getCurrentWebUrl();
         const initialUrl = webUrl || (await Linking.getInitialURL());
+        await rememberJoinToken(extractClassJoinToken(initialUrl));
 
         if (hasOAuthCallbackParams(initialUrl)) {
           const oauthSession = await completeOAuthSessionFromUrl(initialUrl!);
@@ -59,6 +88,11 @@ export default function App() {
     void restoreSession();
 
     const linkingSubscription = Linking.addEventListener('url', ({ url }) => {
+      const joinToken = extractClassJoinToken(url);
+      if (joinToken) {
+        void rememberJoinToken(joinToken);
+      }
+
       if (!hasOAuthCallbackParams(url)) {
         return;
       }
@@ -85,6 +119,11 @@ export default function App() {
     void signOutCurrentUser().finally(() => setSession(null));
   }
 
+  async function handleClassJoinHandled() {
+    await AsyncStorage.removeItem(PENDING_CLASS_JOIN_TOKEN_KEY);
+    setPendingClassJoinToken(null);
+  }
+
   if (isRestoringSession) {
     return (
       <View style={{ alignItems: 'center', flex: 1, justifyContent: 'center' }}>
@@ -98,9 +137,19 @@ export default function App() {
     <>
       <StatusBar style="dark" />
       {!session ? (
-        <LoginScreen onStudentLogin={setSession} onAdminLogin={setSession} />
+        <LoginScreen
+          forcedRole={pendingClassJoinToken ? 'student' : undefined}
+          joiningClass={Boolean(pendingClassJoinToken)}
+          onStudentLogin={setSession}
+          onAdminLogin={setSession}
+        />
       ) : session.role === 'student' ? (
-        <StudentHomeScreen session={session} onLogout={handleLogout} />
+        <StudentHomeScreen
+          initialClassJoinToken={pendingClassJoinToken}
+          onClassJoinHandled={() => void handleClassJoinHandled()}
+          session={session}
+          onLogout={handleLogout}
+        />
       ) : (
         <AdminHomeScreen session={session} onLogout={handleLogout} />
       )}

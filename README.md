@@ -16,6 +16,7 @@ This build changes the prototype from local storage to **Supabase-backed saving*
   - classes
   - manually added students
   - class-student selections
+  - class QR join tokens
   - activity logs
 - Supabase Storage support for uploaded intervention videos
 - Video file selection still validates up to 1GB
@@ -162,7 +163,7 @@ The selected role is saved in the user profile row in Supabase. For a prototype,
 
 ## Student workflow note
 
-Students can sign in with Google. The teacher can manually add students in My Students using student code, name, Gmail, and section. Later, the QR flow can also associate a Google-signed-in student with a class/intervention when the student scans the teacher's QR code.
+Students can sign in with Google. The teacher can manually add students in My Students using full name, Google email, and section. Each class also has a shareable QR code that can enroll a Google-signed-in learner into the class without creating duplicate membership records.
 
 ## Video upload note
 
@@ -201,10 +202,10 @@ The Student Portal now reads assignments directly from Supabase.
 
 A student will see an intervention in **My Buluhaton** only when:
 
-1. The teacher adds the student's Gmail address in **Admin Portal -> Classes -> My Students**.
-2. The teacher creates a class and selects that student.
-3. The class is linked to an existing intervention.
-4. The student signs in using the same Google email address.
+1. The teacher may add the student's Google email in **Admin Portal -> Classes -> My Students** and select that learner while creating a class; or the teacher may share the class QR code.
+2. A learner scanning the QR signs in with Google when needed, confirms their full name, and is enrolled automatically.
+3. Existing learners and existing class memberships are reused instead of duplicated.
+4. The assigned intervention then appears in **My Buluhaton**.
 
 On first student login, the app links matching `student_records` rows to the student's `profiles.id`. The Student Portal then reads:
 
@@ -291,3 +292,50 @@ Supabase Dashboard -> Edge Functions -> ai-tutor -> Logs
 ```
 
 For smoother uploaded-video playback, use MP4 files encoded with H.264 video and AAC audio. Large files still depend on the learner's connection and Supabase Storage bandwidth.
+
+
+## Admin Portal class QR enrollment update
+
+Run `supabase/schema.sql` again after replacing the project. The update adds:
+
+- `class_records.join_token`
+- `class_records.join_enabled`
+- indexes used to locate classes and student Gmail records
+
+The script fills join tokens for existing class records and reloads the Supabase schema cache.
+
+### Class QR flow
+
+1. Open **Classes -> My Classes**.
+2. Click the QR icon on a class card.
+3. Share the QR image or copy/share the class join link.
+4. The learner scans the code.
+5. When not signed in, the app opens Google sign-in as a Student.
+6. The learner confirms their full name.
+7. Buluhaton AI creates or reuses the teacher's student record, enrolls the learner in the class, applies the class section, and opens **My Buluhaton**.
+8. When the learner is already enrolled and signed in, the app skips duplicate enrollment and opens the Student Portal directly.
+
+Class QR links use the registered application scheme:
+
+```text
+buluhaton-ai://join-class/JOIN_TOKEN
+```
+
+For scanning outside Expo Go, install an EAS development/preview/production build so the `buluhaton-ai` scheme is registered on the device.
+
+### Updated manual student form
+
+The Admin Portal now asks only for:
+
+- Full Name
+- Google/Gmail Address
+- Section
+
+Student code is no longer required for manual enrollment.
+
+### UI updates
+
+- Clickable Admin Portal cards use a consistent darker blue style with white or light text for stronger contrast.
+- Intervention QR generation was removed from **Your Interventions**.
+- QR generation is now attached to each class in **My Classes**.
+- **My Classes** and **My Students** include a Back button to return to the school-year selection screen.

@@ -22,8 +22,11 @@ import { TrackedVideoPlayer, VideoProgressSnapshot } from '../components/Tracked
 import { colors, radii, spacing } from '../constants/theme';
 import {
   AssignedIntervention,
+  ClassJoinPreview,
   getAssignedInterventions,
+  getClassJoinPreview,
   getStudentProfile,
+  joinClassFromQr,
   logStudentPortalEvent,
   saveStudentProfile,
   StudentProfile,
@@ -41,6 +44,8 @@ import { StudentSession } from '../types/auth';
 type StudentHomeScreenProps = {
   session: StudentSession;
   onLogout: () => void;
+  initialClassJoinToken?: string | null;
+  onClassJoinHandled?: () => void;
 };
 
 type StudentPage = 'dashboard' | 'profile' | 'myBuluhaton' | 'settings' | 'interventionViewer';
@@ -85,7 +90,7 @@ function defaultProfile(session: StudentSession): StudentProfile {
   };
 }
 
-export function StudentHomeScreen({ session, onLogout }: StudentHomeScreenProps) {
+export function StudentHomeScreen({ session, onLogout, initialClassJoinToken, onClassJoinHandled }: StudentHomeScreenProps) {
   const [activePage, setActivePage] = useState<StudentPage>('dashboard');
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [profile, setProfile] = useState<StudentProfile>(() => defaultProfile(session));
@@ -93,6 +98,11 @@ export function StudentHomeScreen({ session, onLogout }: StudentHomeScreenProps)
   const [selectedAssignmentId, setSelectedAssignmentId] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
+  const [classJoinPreview, setClassJoinPreview] = useState<ClassJoinPreview | null>(null);
+  const [classJoinName, setClassJoinName] = useState(session.displayName);
+  const [classJoinError, setClassJoinError] = useState('');
+  const [isCheckingClassJoin, setIsCheckingClassJoin] = useState(false);
+  const [isJoiningClass, setIsJoiningClass] = useState(false);
 
   const selectedAssignment = useMemo(
     () => assignments.find((assignment) => assignment.assignmentId === selectedAssignmentId) ?? null,
@@ -123,6 +133,73 @@ export function StudentHomeScreen({ session, onLogout }: StudentHomeScreenProps)
     void refreshStudentData();
     void logStudentPortalEvent(session, 'student_portal_opened', 'dashboard').catch(() => undefined);
   }, []);
+
+
+  useEffect(() => {
+    if (!initialClassJoinToken) {
+      return;
+    }
+
+    let active = true;
+    setIsCheckingClassJoin(true);
+    setClassJoinError('');
+
+    void getClassJoinPreview(session, initialClassJoinToken)
+      .then(async (preview) => {
+        if (!active) return;
+        if (preview.alreadyEnrolled) {
+          await refreshStudentData();
+          if (!active) return;
+          setActivePage('myBuluhaton');
+          onClassJoinHandled?.();
+          return;
+        }
+
+        setClassJoinPreview(preview);
+        setClassJoinName(profile.displayName || session.displayName);
+      })
+      .catch((error) => {
+        if (!active) return;
+        const message = error instanceof Error ? error.message : 'Unable to open the class QR link.';
+        Alert.alert('Class QR link', message);
+        onClassJoinHandled?.();
+      })
+      .finally(() => {
+        if (active) setIsCheckingClassJoin(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [initialClassJoinToken]);
+
+  async function handleJoinClass() {
+    if (!initialClassJoinToken || !classJoinPreview) {
+      return;
+    }
+
+    const cleanedName = classJoinName.trim();
+    if (!cleanedName) {
+      setClassJoinError('Please enter your full name.');
+      return;
+    }
+
+    setIsJoiningClass(true);
+    setClassJoinError('');
+    try {
+      await joinClassFromQr(session, initialClassJoinToken, cleanedName);
+      const joinedSection = classJoinPreview.classSection;
+      setClassJoinPreview(null);
+      await refreshStudentData();
+      setActivePage('myBuluhaton');
+      onClassJoinHandled?.();
+      Alert.alert('Class joined', `${cleanedName} is now enrolled in ${joinedSection}.`);
+    } catch (error) {
+      setClassJoinError(error instanceof Error ? error.message : 'Unable to join the class.');
+    } finally {
+      setIsJoiningClass(false);
+    }
+  }
 
   function openPage(page: StudentPage) {
     setActivePage(page);
@@ -277,6 +354,27 @@ export function StudentHomeScreen({ session, onLogout }: StudentHomeScreenProps)
           </ScrollView>
         )}
 
+        {classJoinPreview ? (
+          <ClassJoinModal
+            errorMessage={classJoinError}
+            fullName={classJoinName}
+            isJoining={isJoiningClass}
+            preview={classJoinPreview}
+            onChangeName={(value) => {
+              setClassJoinName(value);
+              setClassJoinError('');
+            }}
+            onJoin={() => void handleJoinClass()}
+          />
+        ) : null}
+
+        {isCheckingClassJoin ? (
+          <View style={styles.joinCheckingBanner}>
+            <ActivityIndicator size="small" color={colors.surface} />
+            <Text style={styles.joinCheckingText}>Checking your class QR invitation...</Text>
+          </View>
+        ) : null}
+
         {isMenuOpen ? (
           <Modal animationType="fade" transparent visible onRequestClose={() => setIsMenuOpen(false)}>
             <Pressable accessibilityRole="button" onPress={() => setIsMenuOpen(false)} style={styles.menuOverlay}>
@@ -311,6 +409,39 @@ export function StudentHomeScreen({ session, onLogout }: StudentHomeScreenProps)
         ) : null}
       </KeyboardAvoidingView>
     </SafeAreaView>
+  );
+}
+
+type ClassJoinModalProps = {
+  preview: ClassJoinPreview;
+  fullName: string;
+  errorMessage: string;
+  isJoining: boolean;
+  onChangeName: (value: string) => void;
+  onJoin: () => void;
+};
+
+function ClassJoinModal({ preview, fullName, errorMessage, isJoining, onChangeName, onJoin }: ClassJoinModalProps) {
+  return (
+    <Modal animationType="fade" transparent visible onRequestClose={() => undefined}>
+      <View style={styles.classJoinOverlay}>
+        <View style={styles.classJoinModal}>
+          <Text style={styles.classJoinTitle}>Join {preview.classSection}</Text>
+          <Text style={styles.classJoinSubtitle}>
+            This class includes the intervention “{preview.interventionTopic}”. Confirm your full name to complete enrollment for SY {preview.schoolYearKey.replace('-', ' to ')}.
+          </Text>
+          <AppTextInput
+            autoCapitalize="words"
+            label="Full Name"
+            onChangeText={onChangeName}
+            placeholder="Type your full name here..."
+            value={fullName}
+          />
+          {errorMessage ? <Text style={styles.classJoinError}>{errorMessage}</Text> : null}
+          <AppButton disabled={isJoining} title={isJoining ? 'Joining Class...' : 'Join Class'} onPress={onJoin} />
+        </View>
+      </View>
+    </Modal>
   );
 }
 
@@ -1608,6 +1739,61 @@ const styles = StyleSheet.create({
   backToInboxText: {
     color: colors.primary,
     fontSize: 12,
+    fontWeight: '900',
+  },
+  classJoinOverlay: {
+    alignItems: 'center',
+    backgroundColor: 'rgba(15, 23, 42, 0.58)',
+    flex: 1,
+    justifyContent: 'center',
+    padding: spacing.xl,
+  },
+  classJoinModal: {
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    maxWidth: 520,
+    padding: spacing.xl,
+    width: '100%',
+  },
+  classJoinTitle: {
+    color: colors.text,
+    fontSize: 22,
+    fontWeight: '900',
+  },
+  classJoinSubtitle: {
+    color: colors.muted,
+    fontSize: 14,
+    lineHeight: 21,
+    marginBottom: spacing.lg,
+    marginTop: spacing.sm,
+  },
+  classJoinError: {
+    backgroundColor: '#fee2e2',
+    borderRadius: radii.md,
+    color: colors.danger,
+    fontSize: 13,
+    fontWeight: '800',
+    marginBottom: spacing.md,
+    padding: spacing.md,
+  },
+  joinCheckingBanner: {
+    alignItems: 'center',
+    alignSelf: 'center',
+    backgroundColor: colors.primaryDark,
+    borderRadius: radii.pill,
+    bottom: spacing.xl,
+    flexDirection: 'row',
+    gap: spacing.sm,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.md,
+    position: 'absolute',
+    zIndex: 500,
+  },
+  joinCheckingText: {
+    color: colors.surface,
+    fontSize: 13,
     fontWeight: '900',
   },
   pressed: {

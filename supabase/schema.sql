@@ -202,3 +202,29 @@ using (bucket_id in ('intervention-videos', 'profile-images'));
 -- update public.profiles
 -- set role = 'admin', updated_at = now()
 -- where email = 'teacher@gmail.com';
+
+-- Class QR enrollment support.
+alter table public.class_records
+  add column if not exists join_token text;
+
+alter table public.class_records
+  add column if not exists join_enabled boolean not null default true;
+
+update public.class_records
+set join_token = encode(gen_random_bytes(18), 'hex')
+where join_token is null or btrim(join_token) = '';
+
+alter table public.class_records
+  alter column join_token set default encode(gen_random_bytes(18), 'hex');
+
+alter table public.class_records
+  alter column join_token set not null;
+
+create unique index if not exists class_records_join_token_unique_idx
+  on public.class_records(join_token);
+
+create index if not exists student_records_owner_email_lookup_idx
+  on public.student_records(owner_profile_id, lower(email))
+  where email is not null and btrim(email) <> '';
+
+notify pgrst, 'reload schema';

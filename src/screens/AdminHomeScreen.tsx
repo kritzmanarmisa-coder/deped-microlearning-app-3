@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import * as Clipboard from 'expo-clipboard';
 import * as DocumentPicker from 'expo-document-picker';
 import { Alert, Dimensions, Image, Linking, Modal, Platform, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { AppButton } from '../components/AppButton';
@@ -71,7 +72,7 @@ type SchoolYear = {
 
 type StudentRecord = {
   id: string;
-  studentCode: string;
+  studentCode?: string;
   email?: string;
   fullName: string;
   section?: string;
@@ -85,6 +86,7 @@ type ClassRecord = {
   section: string;
   interventionId: string;
   interventionTopic: string;
+  joinToken: string;
   studentIds: string[];
   createdAt: string;
   updatedAt: string;
@@ -464,6 +466,7 @@ export function AdminHomeScreen({ session, onLogout }: AdminHomeScreenProps) {
           interventions={interventions}
           schoolYear={schoolYear}
           onAddClass={openAddClass}
+          onBack={() => openPage('classes')}
           onDeleteClass={handleDeleteClass}
           onDownloadClass={openClassDownload}
           onEditClass={openEditClass}
@@ -501,10 +504,12 @@ export function AdminHomeScreen({ session, onLogout }: AdminHomeScreenProps) {
       ) : activePage === 'myStudents' ? (
         <MyStudentsScreen
           schoolYear={schoolYear}
+          classRecords={classRecords}
           onBackToDashboard={() => openPage('dashboard')}
           students={studentRecords}
           onCreateStudent={handleCreateStudent}
           onDeleteStudent={handleDeleteStudent}
+          onBack={() => openPage('classes')}
         />
       ) : (
         <AdminMenuPage page={activePage as 'settings'} onBackToDashboard={() => openPage('dashboard')} />
@@ -557,7 +562,7 @@ function AdminDashboard({ interventions, profile, subjects, onCreateIntervention
     },
     {
       title: 'Your Interventions',
-      description: 'Review, edit, delete, open, and generate QR codes for the interventions you have created.',
+      description: 'Review, edit, delete, and open the interventions you have created.',
       badge: `${subjects.length} subjects · ${interventions.length} saved`,
       onPress: onOpenInterventions,
     },
@@ -815,8 +820,8 @@ function CreateInterventionScreen({ editingIntervention, subjects, onBackToDashb
       </InfoCard>
 
       <InfoCard title="Intervention Details" description="These details will appear in Your Interventions and in the student viewer screen.">
-        <AppTextInput label="Topic" onChangeText={(value) => updateForm('topic', value)} placeholder="Example: Thesis Statement" value={form.topic} />
-        <AppTextInput label="Competency" onChangeText={(value) => updateForm('competency', value)} placeholder="Example: Identify and write an effective thesis statement" value={form.competency} />
+        <AppTextInput label="Topic" onChangeText={(value) => updateForm('topic', value)} placeholder="Type the topic here..." value={form.topic} />
+        <AppTextInput label="Competency" onChangeText={(value) => updateForm('competency', value)} placeholder="Indicate the learning objectives here..." value={form.competency} />
         <AppTextInput
           label="Description"
           multiline
@@ -872,7 +877,6 @@ function YourInterventionsScreen({
   onOpenViewer,
   onUpdateSubject,
 }: YourInterventionsScreenProps) {
-  const [qrIntervention, setQrIntervention] = useState<Intervention | null>(null);
   const [deleteInterventionTarget, setDeleteInterventionTarget] = useState<Intervention | null>(null);
   const [deleteSubjectTarget, setDeleteSubjectTarget] = useState<Subject | null>(null);
   const [editingSubject, setEditingSubject] = useState<Subject | null>(null);
@@ -979,7 +983,7 @@ function YourInterventionsScreen({
       <PageHeader
         onBackToDashboard={onBackToDashboard}
         title="Manage Interventions"
-        subtitle="Create subjects, group interventions under each subject, then edit, delete, preview, and generate QR codes."
+        subtitle="Create subjects, group interventions under each subject, then edit, delete, and preview your prepared interventions."
       />
 
       <InfoCard title="Subjects" description="Create a subject first, then assign each intervention to a subject for proper consolidation.">
@@ -1049,7 +1053,6 @@ function YourInterventionsScreen({
                   <View key={intervention.id} style={styles.interventionCard}>
                     <View style={styles.cardActionRow}>
                       <IconActionButton icon="▶" label="Open" onPress={() => onOpenViewer(intervention)} />
-                      <IconActionButton icon="▣" label="QR Code" onPress={() => setQrIntervention(intervention)} />
                       <IconActionButton icon="✎" label="Edit" onPress={() => onEdit(intervention)} />
                       <IconActionButton danger icon="🗑" label="Delete" onPress={() => setDeleteInterventionTarget(intervention)} />
                     </View>
@@ -1057,9 +1060,9 @@ function YourInterventionsScreen({
                     <Text style={styles.interventionTitle}>{intervention.topic}</Text>
                     <Text style={styles.interventionMeta}>{intervention.competency}</Text>
                     <Text style={styles.interventionDescription}>{intervention.description}</Text>
-                    <InfoRow label="Video Source" value={intervention.videoSourceType === 'file' ? intervention.videoName || 'Uploaded file' : 'Attached link'} />
-                    <InfoRow label="Created" value={new Date(intervention.createdAt).toLocaleString()} />
-                    <InfoRow label="Updated" value={new Date(intervention.updatedAt).toLocaleString()} />
+                    <InfoRow inverse label="Video Source" value={intervention.videoSourceType === 'file' ? intervention.videoName || 'Uploaded file' : 'Attached link'} />
+                    <InfoRow inverse label="Created" value={new Date(intervention.createdAt).toLocaleString()} />
+                    <InfoRow inverse label="Updated" value={new Date(intervention.updatedAt).toLocaleString()} />
                   </View>
                 ))
               )}
@@ -1072,8 +1075,6 @@ function YourInterventionsScreen({
         <AppButton title="Create New" onPress={onCreate} style={styles.bottomActionButton} />
       </View>
       <View style={styles.bottomActionSpacer} />
-
-      {qrIntervention ? <QrPanel intervention={qrIntervention} onClose={() => setQrIntervention(null)} /> : null}
 
       {deleteInterventionTarget ? (
         <DeleteConfirmationPanel
@@ -1117,7 +1118,10 @@ function IconActionButton({ danger = false, icon, label, onPress }: IconActionBu
         accessibilityRole="button"
         onHoverIn={() => setIsHovered(true)}
         onHoverOut={() => setIsHovered(false)}
-        onPress={onPress}
+        onPress={(event) => {
+          event.stopPropagation();
+          onPress();
+        }}
         style={({ pressed }) => [
           styles.iconActionButton,
           danger && styles.iconActionButtonDanger,
@@ -1154,17 +1158,16 @@ function InterventionViewerScreen({ intervention, onBack, onBackToDashboard }: I
         eyebrow="Intervention Viewer"
         onBackToDashboard={onBackToDashboard}
         title={intervention.topic}
-        subtitle="This is the in-app viewer screen that the QR code is prepared to redirect to."
+        subtitle="Preview the intervention details and open the learning video."
       />
 
       <InfoCard title="Learning Details" description={intervention.description} badge={intervention.videoSourceType === 'file' ? 'File' : 'Link'}>
         <InfoRow label="Subject" value={intervention.subjectName} />
         <InfoRow label="Competency" value={intervention.competency} />
         <InfoRow label="Created" value={new Date(intervention.createdAt).toLocaleString()} />
-        <InfoRow label="Viewer Link" value={makeInterventionDeepLink(intervention.id)} />
       </InfoCard>
 
-      <InfoCard title="Video" description="Open the attached video file or link. In the next Supabase step, this can become an embedded player with watch-time logging.">
+      <InfoCard title="Video" description="Open the attached intervention video or link for review.">
         <AppButton title="Open Video" onPress={openVideo} />
       </InfoCard>
 
@@ -1203,20 +1206,25 @@ function DeleteConfirmationPanel({ description, isDeleting, onCancel, onConfirm,
   );
 }
 
-type QrPanelProps = {
-  intervention: Intervention;
+type ClassQrPanelProps = {
+  classRecord: ClassRecord;
+  intervention: Intervention | null;
   onClose: () => void;
 };
 
-function QrPanel({ intervention, onClose }: QrPanelProps) {
-  const deepLink = makeInterventionDeepLink(intervention.id);
+function ClassQrPanel({ classRecord, intervention, onClose }: ClassQrPanelProps) {
+  const deepLink = makeClassJoinDeepLink(classRecord.joinToken);
   const qrImageUrl = `https://api.qrserver.com/v1/create-qr-code/?size=320x320&data=${encodeURIComponent(deepLink)}`;
+  const topic = intervention?.topic ?? classRecord.interventionTopic;
 
   async function shareQrCode() {
     try {
       await Share.share({
-        title: `QR Code for ${intervention.topic}`,
-        message: `Buluhaton AI Intervention: ${intervention.topic}\nViewer link: ${deepLink}\nQR code image: ${qrImageUrl}`,
+        title: `Join ${classRecord.section} in Buluhaton AI`,
+        message: `Buluhaton AI Class: ${classRecord.section}
+Intervention: ${topic}
+Join link: ${deepLink}
+QR code image: ${qrImageUrl}`,
         url: qrImageUrl,
       });
     } catch (error) {
@@ -1225,16 +1233,26 @@ function QrPanel({ intervention, onClose }: QrPanelProps) {
     }
   }
 
+  async function copyJoinLink() {
+    await Clipboard.setStringAsync(deepLink);
+    Alert.alert('Link copied', 'The class join link was copied to your clipboard.');
+  }
+
   return (
     <Modal animationType="fade" transparent visible onRequestClose={onClose}>
       <View style={styles.qrOverlay}>
         <View style={styles.qrModal}>
-          <Text style={styles.qrTitle}>QR Code for {intervention.topic}</Text>
-          <Text style={styles.qrSubtitle}>Share this QR code or link so students can open the in-app intervention viewer.</Text>
+          <Text style={styles.qrTitle}>Class QR Code</Text>
+          <Text style={styles.qrSubtitle}>
+            Students who scan this code will sign in with Google, confirm their full name, and automatically join this class.
+          </Text>
+          <InfoRow label="Section" value={classRecord.section} />
+          <InfoRow label="Intervention" value={topic} />
           <Text style={styles.qrLink}>{deepLink}</Text>
-          <Image accessibilityLabel="Generated intervention QR code" source={{ uri: qrImageUrl }} style={styles.qrImage} />
-          <View style={styles.pageButtonRow}>
+          <Image accessibilityLabel="Generated class QR code" source={{ uri: qrImageUrl }} style={styles.qrImage} />
+          <View style={styles.qrButtonGrid}>
             <AppButton title="Close" onPress={onClose} variant="outline" style={styles.pageButton} />
+            <AppButton title="Copy Link" onPress={copyJoinLink} variant="outline" style={styles.pageButton} />
             <AppButton title="Share" onPress={shareQrCode} style={styles.pageButton} />
           </View>
         </View>
@@ -1362,7 +1380,6 @@ function ClassesScreen({ schoolYear, onBackToDashboard, onOpenMyClasses, onOpenM
   return (
     <>
       <PageHeader
-        eyebrow="Classes"
         onBackToDashboard={onBackToDashboard}
         title="Class Management"
         subtitle="Set the school year, then manage your class sections and student lists."
@@ -1387,7 +1404,7 @@ function ClassesScreen({ schoolYear, onBackToDashboard, onOpenMyClasses, onOpenM
 
         <View style={styles.classMenuButtonRow}>
           <AppButton title="My Classes" onPress={onOpenMyClasses} style={styles.classMenuButton} />
-          <AppButton title="My Students" onPress={onOpenMyStudents} variant="outline" style={styles.classMenuButton} />
+          <AppButton title="My Students" onPress={onOpenMyStudents} style={styles.classMenuButton} />
         </View>
       </InfoCard>
     </>
@@ -1493,6 +1510,7 @@ type SchoolYearPageProps = {
 
 type MyClassesScreenProps = SchoolYearPageProps & {
   classRecords: ClassRecord[];
+  onBack: () => void;
   interventions: Intervention[];
   onAddClass: () => void;
   onDeleteClass: (classRecord: ClassRecord) => Promise<void>;
@@ -1511,8 +1529,10 @@ function MyClassesScreen({
   onDownloadClass,
   onEditClass,
   onOpenClass,
+  onBack,
 }: MyClassesScreenProps) {
   const [deleteClassTarget, setDeleteClassTarget] = useState<ClassRecord | null>(null);
+  const [qrClassTarget, setQrClassTarget] = useState<ClassRecord | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const schoolYearKey = makeSchoolYearKey(schoolYear);
   const visibleClasses = classRecords.filter((classRecord) => classRecord.schoolYearKey === schoolYearKey);
@@ -1563,6 +1583,11 @@ function MyClassesScreen({
                 >
                   <View style={styles.cardActionRow}>
                     <IconActionButton
+                      icon="▦"
+                      label="Class QR"
+                      onPress={() => setQrClassTarget(classRecord)}
+                    />
+                    <IconActionButton
                       icon="✎"
                       label="Edit"
                       onPress={() => onEditClass(classRecord)}
@@ -1590,9 +1615,20 @@ function MyClassesScreen({
       </InfoCard>
 
       <View style={styles.bottomActionBar}>
-        <AppButton title="+ Add Class" onPress={onAddClass} style={styles.bottomActionButton} />
+        <View style={styles.bottomActionButtonRow}>
+          <AppButton title="← Back" onPress={onBack} variant="outline" style={styles.bottomActionButton} />
+          <AppButton title="+ Add Class" onPress={onAddClass} style={styles.bottomActionButton} />
+        </View>
       </View>
       <View style={styles.bottomActionSpacer} />
+
+      {qrClassTarget ? (
+        <ClassQrPanel
+          classRecord={qrClassTarget}
+          intervention={getClassIntervention(qrClassTarget, interventions)}
+          onClose={() => setQrClassTarget(null)}
+        />
+      ) : null}
 
       {deleteClassTarget ? (
         <DeleteConfirmationPanel
@@ -1789,7 +1825,6 @@ function StudentPickerModal({ selectedStudentIds, students, visible, onClose, on
     const query = searchText.toLowerCase();
     return (
       student.fullName.toLowerCase().includes(query) ||
-      student.studentCode.toLowerCase().includes(query) ||
       (student.section ?? '').toLowerCase().includes(query)
     );
   });
@@ -1806,7 +1841,7 @@ function StudentPickerModal({ selectedStudentIds, students, visible, onClose, on
         <View style={styles.pickerModal}>
           <Text style={styles.pickerTitle}>Select Students</Text>
           <Text style={styles.pickerSubtitle}>Search and check students manually added in My Students.</Text>
-          <AppTextInput label="Search Student" onChangeText={setSearchText} placeholder="Search name, code, or section" value={searchText} />
+          <AppTextInput label="Search Student" onChangeText={setSearchText} placeholder="Search name, Gmail, or section" value={searchText} />
           <ScrollView style={styles.studentPickerList}>
             {filteredStudents.length === 0 ? (
               <Text style={styles.emptyText}>No students found. Add students first from My Students.</Text>
@@ -1824,7 +1859,7 @@ function StudentPickerModal({ selectedStudentIds, students, visible, onClose, on
                     <Text style={[styles.checkmarkBox, isSelected && styles.checkmarkBoxActive]}>{isSelected ? '✓' : ''}</Text>
                     <View style={styles.studentPickerTextBlock}>
                       <Text style={styles.studentPickerName}>{student.fullName}</Text>
-                      <Text style={styles.studentPickerMeta}>{student.studentCode}{student.section ? ` · ${student.section}` : ''}</Text>
+                      <Text style={styles.studentPickerMeta}>{student.email || 'No Gmail'}{student.section ? ` · ${student.section}` : ''}</Text>
                     </View>
                   </Pressable>
                 );
@@ -1995,7 +2030,7 @@ function makeLearnerSummaryRows(students: StudentRecord[], topic: string): Learn
     const remarks: LearnerSummaryRow['remarks'] = index % 4 === 3 ? 'In-progress' : 'Completed';
     return {
       conversation: makeSampleConversation(student.fullName, topic, remarks),
-      lrn: student.studentCode,
+      lrn: student.studentCode || student.email || 'Not assigned',
       learnerName: student.fullName,
       numberOfTakes: (index % 3) + 1,
       rating: `${score}% - ${getRatingLabel(score)}`,
@@ -2139,32 +2174,44 @@ function ConversationPreviewModal({ row, onClose }: ConversationPreviewModalProp
 
 type MyStudentsScreenProps = SchoolYearPageProps & {
   students: StudentRecord[];
+  classRecords: ClassRecord[];
+  onBack: () => void;
   onCreateStudent: (input: Omit<StudentRecord, 'id' | 'createdAt' | 'updatedAt'>) => Promise<void>;
   onDeleteStudent: (student: StudentRecord) => Promise<void>;
 };
 
-function MyStudentsScreen({ schoolYear, onBackToDashboard, students, onCreateStudent, onDeleteStudent }: MyStudentsScreenProps) {
-  const [studentCode, setStudentCode] = useState('');
+function MyStudentsScreen({ schoolYear, onBackToDashboard, students, classRecords, onCreateStudent, onDeleteStudent, onBack }: MyStudentsScreenProps) {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [section, setSection] = useState('');
   const [deleteStudentTarget, setDeleteStudentTarget] = useState<StudentRecord | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const visibleClasses = classRecords.filter((classRecord) => classRecord.schoolYearKey === makeSchoolYearKey(schoolYear));
+
+  function getStudentClassLabels(studentId: string) {
+    const labels = visibleClasses
+      .filter((classRecord) => classRecord.studentIds.includes(studentId))
+      .map((classRecord) => classRecord.section);
+    return labels.length > 0 ? labels.join(', ') : 'Not assigned in the selected school year';
+  }
 
   async function addStudent() {
-    const cleanedCode = normalizeText(studentCode);
     const cleanedName = normalizeText(fullName);
     const cleanedEmail = normalizeText(email).toLowerCase();
     const cleanedSection = normalizeText(section);
 
-    if (!cleanedCode || !cleanedName) {
-      setErrorMessage('Please enter the student code and full name.');
+    if (!cleanedName || !cleanedEmail || !cleanedSection) {
+      setErrorMessage('Please enter the full name, Gmail address, and section.');
       return;
     }
 
-    await onCreateStudent({ studentCode: cleanedCode, fullName: cleanedName, email: cleanedEmail, section: cleanedSection });
-    setStudentCode('');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanedEmail)) {
+      setErrorMessage('Please enter a valid Google email address.');
+      return;
+    }
+
+    await onCreateStudent({ fullName: cleanedName, email: cleanedEmail, section: cleanedSection });
     setFullName('');
     setEmail('');
     setSection('');
@@ -2188,17 +2235,15 @@ function MyStudentsScreen({ schoolYear, onBackToDashboard, students, onCreateStu
   return (
     <>
       <PageHeader
-        eyebrow="My Students"
         onBackToDashboard={onBackToDashboard}
         title="My Students"
         subtitle={`Manually add students that can later be selected in Add Class for ${formatSchoolYear(schoolYear)}.`}
       />
 
       <InfoCard title="Add Student" description="Add the students who may be assigned to your classes.">
-        <AppTextInput label="Student Code" onChangeText={setStudentCode} placeholder="Example: SHS-001" value={studentCode} />
         <AppTextInput label="Full Name" onChangeText={setFullName} placeholder="Example: Juan Dela Cruz" value={fullName} />
         <AppTextInput label="Student Gmail" onChangeText={setEmail} placeholder="Example: juan@gmail.com" value={email} />
-        <AppTextInput label="Section" onChangeText={setSection} placeholder="Optional" value={section} />
+        <AppTextInput label="Section" onChangeText={setSection} placeholder="Type the learner's section here..." value={section} />
         {errorMessage ? <Text style={styles.errorBanner}>{errorMessage}</Text> : null}
         <AppButton title="Add Student" onPress={addStudent} />
       </InfoCard>
@@ -2212,7 +2257,8 @@ function MyStudentsScreen({ schoolYear, onBackToDashboard, students, onCreateStu
               <View key={student.id} style={styles.studentListRow}>
                 <View style={styles.studentListTextBlock}>
                   <Text style={styles.studentListName}>{student.fullName}</Text>
-                  <Text style={styles.studentListMeta}>{student.studentCode}{student.email ? ` · ${student.email}` : ''}{student.section ? ` · ${student.section}` : ''}</Text>
+                  <Text style={styles.studentListMeta}>{student.email || 'No Gmail'}{student.section ? ` · ${student.section}` : ''}</Text>
+                  <Text style={styles.studentClassMeta}>Classes: {getStudentClassLabels(student.id)}</Text>
                 </View>
                 <IconActionButton danger icon="🗑" label="Delete Student" onPress={() => setDeleteStudentTarget(student)} />
               </View>
@@ -2220,6 +2266,13 @@ function MyStudentsScreen({ schoolYear, onBackToDashboard, students, onCreateStu
           </View>
         )}
       </InfoCard>
+
+      <View style={styles.bottomActionBar}>
+        <View style={styles.bottomActionButtonRow}>
+          <AppButton title="← Back" onPress={onBack} variant="outline" style={styles.bottomActionButton} />
+        </View>
+      </View>
+      <View style={styles.bottomActionSpacer} />
 
       {deleteStudentTarget ? (
         <DeleteConfirmationPanel
@@ -2279,19 +2332,20 @@ function getMenuPageContent(page: 'settings') {
 type InfoRowProps = {
   label: string;
   value: string;
+  inverse?: boolean;
 };
 
-function InfoRow({ label, value }: InfoRowProps) {
+function InfoRow({ label, value, inverse = false }: InfoRowProps) {
   return (
     <View style={styles.infoRow}>
-      <Text style={styles.infoLabel}>{label}</Text>
-      <Text style={styles.infoValue}>{value}</Text>
+      <Text style={[styles.infoLabel, inverse && styles.infoLabelInverse]}>{label}</Text>
+      <Text style={[styles.infoValue, inverse && styles.infoValueInverse]}>{value}</Text>
     </View>
   );
 }
 
-function makeInterventionDeepLink(interventionId: string) {
-  return `buluhaton-ai://intervention/${interventionId}`;
+function makeClassJoinDeepLink(joinToken: string) {
+  return `buluhaton-ai://join-class/${encodeURIComponent(joinToken)}`;
 }
 
 function formatBytes(bytes?: number) {
@@ -2486,23 +2540,31 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     textAlign: 'right',
   },
+  infoLabelInverse: {
+    color: '#bfdbfe',
+  },
+  infoValueInverse: {
+    color: colors.surface,
+  },
   moduleList: {
     gap: spacing.md,
   },
   moduleCard: {
-    backgroundColor: colors.surfaceSoft,
+    backgroundColor: colors.primaryDark,
+    borderColor: '#0f2f66',
     borderRadius: radii.md,
+    borderWidth: 1,
     padding: spacing.lg,
     width: '100%',
   },
   moduleTitle: {
-    color: colors.text,
+    color: colors.surface,
     fontSize: 16,
     fontWeight: '900',
     marginBottom: spacing.xs,
   },
   moduleDescription: {
-    color: colors.muted,
+    color: '#dbeafe',
     fontSize: 13,
     lineHeight: 19,
   },
@@ -2579,25 +2641,25 @@ const styles = StyleSheet.create({
     marginBottom: spacing.lg,
   },
   interventionCard: {
-    backgroundColor: colors.surface,
-    borderColor: colors.border,
+    backgroundColor: colors.primaryDark,
+    borderColor: '#0f2f66',
     borderRadius: radii.lg,
     borderWidth: 1,
     padding: spacing.lg,
   },
   interventionTitle: {
-    color: colors.text,
+    color: colors.surface,
     fontSize: 20,
     fontWeight: '900',
   },
   interventionMeta: {
-    color: colors.primary,
+    color: '#bfdbfe',
     fontSize: 14,
     fontWeight: '800',
     marginTop: spacing.xs,
   },
   interventionDescription: {
-    color: colors.muted,
+    color: '#e5efff',
     fontSize: 14,
     lineHeight: 20,
     marginBottom: spacing.md,
@@ -2609,8 +2671,8 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
   },
   subjectChip: {
-    backgroundColor: colors.surface,
-    borderColor: colors.border,
+    backgroundColor: colors.primaryDark,
+    borderColor: '#0f2f66',
     borderRadius: radii.pill,
     borderWidth: 1,
     paddingHorizontal: spacing.md,
@@ -2621,7 +2683,7 @@ const styles = StyleSheet.create({
     borderColor: colors.primary,
   },
   subjectChipText: {
-    color: colors.text,
+    color: colors.surface,
     fontSize: 13,
     fontWeight: '900',
   },
@@ -2634,7 +2696,7 @@ const styles = StyleSheet.create({
   },
   subjectManageRow: {
     alignItems: 'center',
-    backgroundColor: colors.surfaceSoft,
+    backgroundColor: colors.primaryDark,
     borderRadius: radii.md,
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -2645,12 +2707,12 @@ const styles = StyleSheet.create({
     paddingRight: spacing.md,
   },
   subjectSummaryText: {
-    color: colors.primary,
+    color: colors.surface,
     fontSize: 14,
     fontWeight: '900',
   },
   subjectManageMeta: {
-    color: colors.muted,
+    color: '#bfdbfe',
     fontSize: 12,
     fontWeight: '800',
     marginTop: spacing.xs,
@@ -2806,6 +2868,11 @@ const styles = StyleSheet.create({
     marginVertical: spacing.lg,
     width: 220,
   },
+  qrButtonGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
+  },
   profileEditorRow: {
     alignItems: 'center',
     flexDirection: 'row',
@@ -2846,8 +2913,8 @@ const styles = StyleSheet.create({
   },
   yearDropdownButton: {
     alignItems: 'center',
-    backgroundColor: colors.surface,
-    borderColor: colors.border,
+    backgroundColor: colors.primaryDark,
+    borderColor: '#0f2f66',
     borderRadius: radii.md,
     borderWidth: 1,
     flexDirection: 'row',
@@ -2856,12 +2923,12 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.md,
   },
   yearDropdownButtonText: {
-    color: colors.text,
+    color: colors.surface,
     fontSize: 15,
     fontWeight: '900',
   },
   yearDropdownChevron: {
-    color: colors.primary,
+    color: '#bfdbfe',
     fontSize: 16,
     fontWeight: '900',
   },
@@ -2985,25 +3052,25 @@ const styles = StyleSheet.create({
     gap: spacing.md,
   },
   classCard: {
-    backgroundColor: colors.surface,
-    borderColor: colors.border,
+    backgroundColor: colors.primaryDark,
+    borderColor: '#0f2f66',
     borderRadius: radii.lg,
     borderWidth: 1,
     padding: spacing.lg,
   },
   classSectionTitle: {
-    color: colors.text,
+    color: colors.surface,
     fontSize: 20,
     fontWeight: '900',
   },
   classTopicText: {
-    color: colors.primary,
+    color: '#bfdbfe',
     fontSize: 14,
     fontWeight: '900',
     marginTop: spacing.xs,
   },
   classDateText: {
-    color: colors.muted,
+    color: '#dbeafe',
     fontSize: 13,
     fontWeight: '700',
     marginTop: spacing.sm,
@@ -3048,27 +3115,27 @@ const styles = StyleSheet.create({
     minWidth: 160,
   },
   selectedInterventionBox: {
-    backgroundColor: colors.surfaceSoft,
-    borderColor: colors.border,
+    backgroundColor: colors.primaryDark,
+    borderColor: '#0f2f66',
     borderRadius: radii.md,
     borderWidth: 1,
     marginBottom: spacing.md,
     padding: spacing.md,
   },
   selectedInterventionTitle: {
-    color: colors.text,
+    color: colors.surface,
     fontSize: 15,
     fontWeight: '900',
   },
   selectedInterventionMeta: {
-    color: colors.muted,
+    color: '#bfdbfe',
     fontSize: 13,
     fontWeight: '700',
     marginTop: spacing.xs,
   },
   interventionPickerRow: {
-    backgroundColor: colors.surfaceSoft,
-    borderColor: colors.border,
+    backgroundColor: colors.primaryDark,
+    borderColor: '#0f2f66',
     borderRadius: radii.md,
     borderWidth: 1,
     marginBottom: spacing.sm,
@@ -3079,18 +3146,18 @@ const styles = StyleSheet.create({
     borderColor: colors.primary,
   },
   interventionPickerTitle: {
-    color: colors.text,
+    color: colors.surface,
     fontSize: 15,
     fontWeight: '900',
   },
   interventionPickerMeta: {
-    color: colors.primary,
+    color: '#bfdbfe',
     fontSize: 13,
     fontWeight: '800',
     marginTop: spacing.xs,
   },
   interventionPickerDescription: {
-    color: colors.muted,
+    color: '#e5efff',
     fontSize: 12,
     lineHeight: 18,
     marginTop: spacing.xs,
@@ -3168,7 +3235,7 @@ const styles = StyleSheet.create({
   },
   studentPickerRow: {
     alignItems: 'center',
-    backgroundColor: colors.surfaceSoft,
+    backgroundColor: colors.primaryDark,
     borderRadius: radii.md,
     flexDirection: 'row',
     gap: spacing.md,
@@ -3176,7 +3243,7 @@ const styles = StyleSheet.create({
     padding: spacing.md,
   },
   studentPickerRowActive: {
-    backgroundColor: '#dbeafe',
+    backgroundColor: colors.primary,
   },
   checkmarkBox: {
     backgroundColor: colors.surface,
@@ -3200,12 +3267,12 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   studentPickerName: {
-    color: colors.text,
+    color: colors.surface,
     fontSize: 14,
     fontWeight: '900',
   },
   studentPickerMeta: {
-    color: colors.muted,
+    color: '#bfdbfe',
     fontSize: 12,
     fontWeight: '800',
     marginTop: spacing.xs,
@@ -3215,7 +3282,7 @@ const styles = StyleSheet.create({
   },
   studentListRow: {
     alignItems: 'center',
-    backgroundColor: colors.surfaceSoft,
+    backgroundColor: colors.primaryDark,
     borderRadius: radii.md,
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -3226,14 +3293,20 @@ const styles = StyleSheet.create({
     paddingRight: spacing.md,
   },
   studentListName: {
-    color: colors.text,
+    color: colors.surface,
     fontSize: 14,
     fontWeight: '900',
   },
   studentListMeta: {
-    color: colors.muted,
+    color: '#bfdbfe',
     fontSize: 12,
     fontWeight: '800',
+    marginTop: spacing.xs,
+  },
+  studentClassMeta: {
+    color: '#e5efff',
+    fontSize: 12,
+    fontWeight: '700',
     marginTop: spacing.xs,
   },
   pageButtonRow: {

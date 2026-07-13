@@ -15,7 +15,7 @@ export type SchoolYearRecord = {
 
 export type StudentRecordDb = {
   id: string;
-  studentCode: string;
+  studentCode?: string;
   fullName: string;
   section?: string;
   email?: string;
@@ -29,6 +29,7 @@ export type ClassRecordDb = {
   section: string;
   interventionId: string;
   interventionTopic: string;
+  joinToken: string;
   studentIds: string[];
   createdAt: string;
   updatedAt: string;
@@ -153,7 +154,7 @@ export async function saveSchoolYear(schoolYear: SchoolYearRecord): Promise<void
 function toStudent(row: any): StudentRecordDb {
   return {
     id: row.id,
-    studentCode: row.student_code || row.email || row.id,
+    studentCode: row.student_code || undefined,
     fullName: row.full_name,
     section: row.section || undefined,
     email: row.email || undefined,
@@ -179,15 +180,38 @@ export async function getStudentRecords(): Promise<StudentRecordDb[]> {
 
 export async function createStudentRecord(input: Omit<StudentRecordDb, 'id' | 'createdAt' | 'updatedAt'>): Promise<StudentRecordDb> {
   const client = requireSupabase();
-  const { data, error } = await client
+  const normalizedEmail = input.email?.trim().toLowerCase() || null;
+
+  if (!normalizedEmail) {
+    throw new Error('A Gmail address is required.');
+  }
+
+  const { data: existing, error: lookupError } = await client
     .from('student_records')
-    .insert({
-      owner_profile_id: ownerId(),
-      student_code: input.studentCode,
-      full_name: input.fullName,
-      section: input.section || null,
-      email: input.email || null,
-    })
+    .select('id, student_code, full_name, section, email, created_at, updated_at')
+    .eq('owner_profile_id', ownerId())
+    .ilike('email', normalizedEmail)
+    .limit(1)
+    .maybeSingle();
+
+  if (lookupError) {
+    throw new Error(lookupError.message || 'Unable to check the student Gmail address.');
+  }
+
+  const payload = {
+    owner_profile_id: ownerId(),
+    student_code: null,
+    full_name: input.fullName,
+    section: input.section || null,
+    email: normalizedEmail,
+    updated_at: new Date().toISOString(),
+  };
+
+  const query = existing
+    ? client.from('student_records').update(payload).eq('id', existing.id)
+    : client.from('student_records').insert(payload);
+
+  const { data, error } = await query
     .select('id, student_code, full_name, section, email, created_at, updated_at')
     .single();
 
@@ -213,6 +237,7 @@ function toClass(row: any): ClassRecordDb {
     section: row.section,
     interventionId: row.intervention_id,
     interventionTopic: row.intervention_topic,
+    joinToken: row.join_token,
     studentIds: (row.class_students ?? []).map((item: any) => item.student_id),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -223,7 +248,7 @@ export async function getClassRecords(): Promise<ClassRecordDb[]> {
   const client = requireSupabase();
   const { data, error } = await client
     .from('class_records')
-    .select('id, school_year_key, section, intervention_id, intervention_topic, created_at, updated_at, class_students(student_id)')
+    .select('id, school_year_key, section, intervention_id, intervention_topic, join_token, created_at, updated_at, class_students(student_id)')
     .eq('owner_profile_id', ownerId())
     .order('created_at', { ascending: false });
 
@@ -257,7 +282,7 @@ export async function saveClassRecord(input: {
     : client.from('class_records').insert(classPayload);
 
   const { data, error } = await query
-    .select('id, school_year_key, section, intervention_id, intervention_topic, created_at, updated_at')
+    .select('id, school_year_key, section, intervention_id, intervention_topic, join_token, created_at, updated_at')
     .single();
 
   if (error || !data) {
@@ -280,6 +305,7 @@ export async function saveClassRecord(input: {
     section: data.section,
     interventionId: data.intervention_id,
     interventionTopic: data.intervention_topic,
+    joinToken: data.join_token,
     studentIds: input.studentIds,
     createdAt: data.created_at,
     updatedAt: data.updated_at,

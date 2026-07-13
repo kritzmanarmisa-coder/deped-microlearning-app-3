@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { AppButton } from '../components/AppButton';
 import { ScreenShell } from '../components/ScreenShell';
@@ -12,20 +12,32 @@ const DEPED_LOGO = require('../../assets/deped-logo.png');
 type LoginScreenProps = {
   onStudentLogin: (session: StudentSession) => void;
   onAdminLogin: (session: AdminSession) => void;
+  forcedRole?: UserRole;
+  joiningClass?: boolean;
 };
 
-export function LoginScreen({ onStudentLogin, onAdminLogin }: LoginScreenProps) {
-  const [role, setRole] = useState<UserRole>('student');
+export function LoginScreen({ onStudentLogin, onAdminLogin, forcedRole, joiningClass = false }: LoginScreenProps) {
+  const [role, setRole] = useState<UserRole>(forcedRole ?? 'student');
   const [formMessage, setFormMessage] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  useEffect(() => {
+    if (forcedRole) {
+      setRole(forcedRole);
+    }
+  }, [forcedRole]);
+
   const helperText = useMemo(() => {
+    if (joiningClass) {
+      return 'Sign in with the Gmail account you will use as a learner. After Google login, Buluhaton AI will complete your class enrollment.';
+    }
+
     if (role === 'student') {
-      return 'Students sign in with Google. The teacher may manually add student Gmail accounts later or students may enter through a QR intervention link.';
+      return 'Students sign in with Google. The teacher may manually add student Gmail accounts later or students may enter through a class QR link.';
     }
 
     return 'Admins sign in with Google through Supabase Authentication. Make sure Google OAuth is enabled in your Supabase project.';
-  }, [role]);
+  }, [joiningClass, role]);
 
   function switchRole(nextRole: UserRole) {
     setRole(nextRole);
@@ -61,10 +73,16 @@ export function LoginScreen({ onStudentLogin, onAdminLogin }: LoginScreenProps) 
       </View>
 
       <View style={styles.card}>
-        <View style={styles.roleTabs}>
-          <RoleTab active={role === 'student'} label="Student" onPress={() => switchRole('student')} />
-          <RoleTab active={role === 'admin'} label="Admin" onPress={() => switchRole('admin')} />
-        </View>
+        {forcedRole ? (
+          <View style={styles.joiningBadge}>
+            <Text style={styles.joiningBadgeText}>{joiningClass ? 'Joining a class as Student' : `Continue as ${forcedRole}`}</Text>
+          </View>
+        ) : (
+          <View style={styles.roleTabs}>
+            <RoleTab active={role === 'student'} label="Student" onPress={() => switchRole('student')} />
+            <RoleTab active={role === 'admin'} label="Admin" onPress={() => switchRole('admin')} />
+          </View>
+        )}
 
         <Text style={styles.helperText}>{helperText}</Text>
 
@@ -144,6 +162,19 @@ const styles = StyleSheet.create({
     borderRadius: radii.lg,
     borderWidth: 1,
     padding: spacing.xl,
+  },
+  joiningBadge: {
+    alignItems: 'center',
+    backgroundColor: colors.primaryDark,
+    borderRadius: radii.pill,
+    marginBottom: spacing.lg,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.md,
+  },
+  joiningBadgeText: {
+    color: colors.surface,
+    fontSize: 14,
+    fontWeight: '900',
   },
   roleTabs: {
     backgroundColor: colors.surfaceSoft,
