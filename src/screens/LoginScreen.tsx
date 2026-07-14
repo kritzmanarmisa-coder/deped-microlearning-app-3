@@ -7,7 +7,7 @@ import { isSupabaseConfigured } from '../lib/supabase';
 import { signInWithGoogle } from '../services/authService';
 import { AdminSession, StudentSession, UserRole } from '../types/auth';
 
-const DEPED_LOGO = require('../../assets/deped-logo.png');
+const BULUHATON_LOGO = require('../../assets/buluhaton-logo.png');
 
 type LoginScreenProps = {
   onStudentLogin: (session: StudentSession) => void;
@@ -67,7 +67,7 @@ export function LoginScreen({ onStudentLogin, onAdminLogin, forcedRole, joiningC
   return (
     <ScreenShell>
       <View style={styles.brandBlock}>
-        <Image accessibilityLabel="DepEd logo" source={DEPED_LOGO} style={styles.brandLogo} />
+        <Image accessibilityLabel="Buluhaton logo" source={BULUHATON_LOGO} style={styles.brandLogo} />
         <Text style={styles.appName}>Buluhaton AI</Text>
         <Text style={styles.subtitle}>QR-based classroom intervention starter app</Text>
       </View>
