@@ -1,37 +1,3 @@
-# Buluhaton AI | Assessment recovery
-
-Source: deped-microlearning-app-3(3).zip. Only assessment preparation, recovery, the associated tests and these notes have changed. Existing attempts and scores are retained. The chat remains non-streaming.
-
-## What changed
-
-New assessments use three batches of five, with at most two batches in flight per quiz. An independent review checks the proposed answers. The app recovers only complete question objects from malformed responses and checks their syntax, options, math and keys. It requests replacements for missing or rejected items up to two more times, subject to the time budget. A new server-only checkpoint retains approved items if a later round fails. A retry can resume the same draft until the lesson or language changes. A failure before a checkpoint may require new questions. Never use the service role key in your frontend.
-
-The 2–5 second goal applies to opening a prepared quiz. Generating a fresh set, especially with retries, can take longer and use more billed requests. The number of simultaneous reservations remains limited to 24. If the draft is unfinished, students see the preparation notice. If preparation fails, Try Again uses their existing session. No additional video viewing is required.
-
-## Update an existing classroom installation
-
-1. Back up your current app and database. Use test accounts first. Extract the ZIP and open the folder containing package.json. Restore the .env file from your original project. Check that its Supabase URL points to the intended project. Run npm ci.
-2. For the previous assessment release with its database update installed, open Supabase → SQL Editor and run supabase/assessment_recovery.sql once. If the classroom migration was never installed, or you still use the older classroom version without key_order, run the included supabase/classroom.sql first. Do not rerun schema.sql on an existing project. The recovery migration is safe to repeat. Without it, recovery is limited to the current request.
-3. In the same project folder sign in, link to the matching Supabase project and publish the function.
-
-       npx supabase login
-       npx supabase link --project-ref YOUR_PROJECT_REF
-       npx supabase functions deploy ai-tutor
-
-4. Restart with npx expo start --clear and press W for a web test. Publish a new web export or mobile build using your usual process. The updated frontend is needed to improve the appearance of stored formulas. A fresh quiz needs both the SQL and the Edge Function.
-5. With test accounts, open two new quizzes and one reassessment. Check the displayed fractions, exponents and radicals on the smallest device you use. Verify a hint, the selected answer contrast, post-quiz explanations and the teacher conversation preview. An already started assessment deliberately retains its original question order and key.
-
-## What the checks cover
-
-- The generator asks for options with parallel grammar, similar lengths, comparable units and mathematical complexity. It asks for plausible errors in sign, substitution, calculation, formula choice, property identification and conceptual understanding. Words and symbols need not match exactly.
-- The app checks option lengths, duplication, simple fraction and decimal equivalence, missing fields, answer labels, KaTeX syntax and some incomplete expressions. A second model call solves the shuffled questions without seeing the proposed key. It checks for ambiguity, implausible distractors and more complicated equivalence. It cannot guarantee that every explanation, question or key is mathematically correct. Review sample sets before using them with students.
-- Rejected questions can be replaced in two additional rounds, subject to the time budget. The app will not publish a partial assessment. Additional calls can increase API cost and preparation time. The prior timing estimates do not cover the new review stage.
-- Each new 15-item key uses three letters four times each and one randomly selected letter three times. The generator rejects three identical answers in succession, repeating blocks and alphabetic runs. A unique database index prevents identical keys among new drafts and attempts for the same intervention. Older attempts are not backfilled. Individual questions can still overlap.
-- The same KaTeX component displays tutor and assessment math. The app can also recognize conventional dollar delimiters and common standalone plain-text formulas. Stored malformed prose may still need correction. Word exports retain their existing format.
-- Run npm test for answer-pattern, targeted repair, math, tutoring and recovery checks. Run npm run test:classroom for local database simulation. These tests use simulated AI responses. No OpenAI account is required for them.
-
-The notes below cover first-time configuration and the inherited classroom features.
-
 # Buluhaton AI | Classroom update
 
 This source package is based on deped-microlearning-app-3(1).zip. The existing model settings, lesson instructions, math display, teacher reports and 13/15 mastery threshold remain in place. Changes take effect only after the database, Edge Function and app are updated.

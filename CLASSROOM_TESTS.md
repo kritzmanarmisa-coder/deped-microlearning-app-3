@@ -1,24 +1,18 @@
 # Classroom rehearsal
 
-## Recovery checks
-
-Run npm test for the simulated API, JSON, math, answer-key and offline recovery checks. Run node scripts/assessment-retry.cjs for the screen handler test. Run npm run test:classroom to exercise both database scripts locally. None of these tests need a live API key.
-
-A synthetic response with a missing comma at position 6566 reproduced the parser error. Another test combined a missing comma, a cut-off item, an incomplete explanation, a malformed reviewer reply and a rejected answer. The app kept 12 accepted questions and requested three replacements. A separate run exercised 80 concurrent synthetic quiz preparations using 240 mocked five-item batches. These tests check code behavior and cannot establish the cause of the original response or guarantee live response times.
-
 ## Local results from this release
 
 The simulated students queued calls against one local PGlite PostgreSQL backend. Times include its queue and are measured from the start of each burst until 95% of calls completed. Drafts were ready before opening. Grading used a full snapshot of 15 answers. These are local database measurements only.
 
 | Learners | Prepared quiz open p95 | Final grading p95 | Answers checked |
 |---:|---:|---:|---:|
-| 10 | 201 ms | 93 ms | 150 |
-| 20 | 127 ms | 64 ms | 300 |
-| 40 | 227 ms | 520 ms | 600 |
-| 80 | 464 ms | 209 ms | 1,200 |
-| 100 | 1306 ms | 442 ms | 1,500 |
+| 10 | 200 ms | 76 ms | 150 |
+| 20 | 83 ms | 88 ms | 300 |
+| 40 | 146 ms | 113 ms | 600 |
+| 80 | 307 ms | 428 ms | 1,200 |
+| 100 | 266 ms | 500 ms | 1,500 |
 
-The script applied classroom.sql twice against the relevant tables from schema.sql. It checked ownership, duplicate reservation handling, the 24-slot cap, rejection of identical answer sequences and reordered question sets, repeat starts, incomplete attempts, delayed updates, scores of 12–15, mastery status and repeated grading. Each repeated submission returned the original result message. The simulated chat test used mock responses at all five cohort sizes and checked that each learner received the expected reply. A separate device-storage mock checked offline restore, profile isolation and a new answer arriving during a pending sync.
+The script applied classroom.sql twice against the relevant tables from schema.sql. It checked ownership, duplicate reservation handling, the 24-slot cap, rejection of identical reordered sets, repeat starts, incomplete attempts, delayed updates, scores of 12–15, mastery status and repeated grading. Each repeated submission returned the original result message. The simulated chat test used mock responses at all five cohort sizes and checked that each learner received the expected reply. A separate device-storage mock checked offline restore, profile isolation and a new answer arriving during a pending sync.
 
 The web, iOS and Android bundles exported and the frontend type check passed. No live student data, API credits or cloud deployments were used. A single backend does not reproduce production database parallelism, radio signal, browser rendering, video traffic, cloud cold starts or actual AI latency.
 

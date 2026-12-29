@@ -6,10 +6,10 @@ import './katex-local.css';
 
 type Props = {
   content: string; color: string; size: number; lineHeight: number;
-  choice?: boolean; weight: string; centered: boolean; dom?: import('expo/dom').DOMProps;
+  weight: string; centered: boolean; dom?: import('expo/dom').DOMProps;
 };
 
-export default function EquationBody({ content, color, size, lineHeight, weight, centered, choice }: Props) {
+export default function EquationBody({ content, color, size, lineHeight, weight, centered }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const node = ref.current;
@@ -28,20 +28,7 @@ export default function EquationBody({ content, color, size, lineHeight, weight,
     } catch {
       node.textContent = content;
     }
-    // A selectable answer must fit inside its tap target on narrow phones.
-    function fit() {
-      if (!node || !choice || !node.clientWidth) return;
-      node.style.fontSize = size + 'px';
-      if (node.scrollWidth > node.clientWidth) {
-        node.style.fontSize = Math.max(12, Math.floor(size * node.clientWidth / node.scrollWidth)) + 'px';
-      }
-    }
-    fit();
-    let live = true;
-    void document.fonts?.ready.then(()=>{ if(live) fit(); });
-    window.addEventListener('resize', fit);
-    return ()=>{ live=false; window.removeEventListener('resize',fit); };
-  }, [content, color, size, choice]);
+  }, [content, color]);
   return (
     <>
       <style>{'.buluhaton-math .katex{font-size:1.08em}.buluhaton-math .katex-display{margin:.55em 0;padding:.15em 0;min-width:max-content}'}</style>

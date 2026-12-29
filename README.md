@@ -1,4 +1,4 @@
-**Assessment update** — Start with [START_HERE.md](START_HERE.md) for the SQL, tutor deployment and frontend update.
+**Classroom update** — Follow [START_HERE.md](START_HERE.md) first. The sections below document the original project.
 
 # Buluhaton AI
 

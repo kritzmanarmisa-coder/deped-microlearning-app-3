@@ -7,9 +7,6 @@ create table if not exists buluhaton_private.drafts (
  n int, lesson uuid not null, revision text, lease uuid, expires timestamptz,
  items jsonb, signature text, primary key(sid,n), unique(lesson,signature)
 );
--- Keep the key reservation even after the draft becomes an attempt.
-alter table buluhaton_private.drafts add column if not exists key_order text;
-create unique index if not exists distinct_quiz_keys on buluhaton_private.drafts(lesson,key_order) where key_order is not null;
 create index if not exists drafts_expiry on buluhaton_private.drafts(expires) where items is null;
 create index if not exists conversation_lesson_time on public.ai_conversation_messages(profile_id,class_id,intervention_id,created_at);
 create index if not exists attempt_open on public.assessment_attempts(tutor_session_id,attempt_number desc) where status='in_progress';
@@ -24,7 +21,7 @@ begin
  or not exists(select from student_intervention_progress where profile_id=s.profile_id and class_id=s.class_id and intervention_id=s.intervention_id and video_completed)
  then raise exception 'Refresh your lesson before preparing the quiz'; end if;
  select * into strict i from interventions where id=s.intervention_id;
- rev:=md5(concat_ws('|','quality-v5',i.topic,i.competency,i.description,s.language_preference));
+ rev:=md5(concat_ws('|',i.topic,i.competency,i.description,s.language_preference));
  select * into d from buluhaton_private.drafts where sid=s.id and n=num;
  if d.revision=rev then
   if d.items is not null then return '{"ready":true}'; end if;
@@ -36,7 +33,7 @@ begin
  token:=gen_random_uuid();
  insert into buluhaton_private.drafts(sid,n,lesson,revision,lease,expires)
  values(s.id,num,i.id,rev,token,now()+interval '155 seconds')
- on conflict(sid,n) do update set revision=excluded.revision,lease=excluded.lease,expires=excluded.expires,items=null,signature=null,key_order=null;
+ on conflict(sid,n) do update set revision=excluded.revision,lease=excluded.lease,expires=excluded.expires,items=null,signature=null;
  select jsonb_agg(q.question) into past from (select b.question from assessment_items b join assessment_attempts a on a.id=b.attempt_id
  where a.tutor_session_id=s.id order by a.attempt_number desc,b.item_number limit 60) q;
  return jsonb_build_object('token',token,'topic',i.topic,'competency',i.competency,'description',i.description,
@@ -45,9 +42,9 @@ end $$;
 
 create or replace function public.class_store(token_in uuid, questions jsonb)
 returns boolean language plpgsql security definer set search_path=public,pg_temp as $$
-declare ordering text; sig text; distinct_count int;
+declare sig text; distinct_count int;
 begin
- if questions is null or questions='null'::jsonb then
+ if questions is null then
   update buluhaton_private.drafts set expires=now(),lease=null where lease=token_in and items is null;
   return false;
  end if;
@@ -55,9 +52,7 @@ begin
  select count(distinct q),md5(string_agg(q,'|' order by q)) into distinct_count,sig from
  (select nullif(regexp_replace(lower(value->>'question'),'[[:space:][:punct:]]','','g'),'') q from jsonb_array_elements(questions)) v;
  if distinct_count<>15 then return false; end if;
- select string_agg(j->>'correctAnswer','' order by ord) into ordering from jsonb_array_elements(questions) with ordinality as x(j,ord);
- if ordering is null or ordering !~ '^[ABCD]{15}$' then return false; end if;
- update buluhaton_private.drafts set items=questions,key_order=ordering,signature=sig,expires=null,lease=null where lease=token_in and items is null;
+ update buluhaton_private.drafts set items=questions,signature=sig,expires=null,lease=null where lease=token_in and items is null;
  return found;
 exception when unique_violation then return false;
 end $$;
@@ -72,10 +67,10 @@ begin
  if not found then
   if s.completed or s.stage='assessment' or num<>s.assessment_attempt_count+1 then raise exception 'Refresh the lesson'; end if;
   select d.items into draft from buluhaton_private.drafts d join interventions i on i.id=d.lesson
-   where d.sid=s.id and d.n=num and d.revision=md5(concat_ws('|','quality-v5',i.topic,i.competency,i.description,s.language_preference));
+   where d.sid=s.id and d.n=num and d.revision=md5(concat_ws('|',i.topic,i.competency,i.description,s.language_preference));
   if draft is null then return null; end if;
   insert into assessment_attempts(tutor_session_id,profile_id,class_id,intervention_id,attempt_number,prompt_version)
-   values(s.id,s.profile_id,s.class_id,s.intervention_id,num,'buluhaton-individual-v5') returning * into a;
+   values(s.id,s.profile_id,s.class_id,s.intervention_id,num,'buluhaton-individual-v4') returning * into a;
   insert into assessment_items(attempt_id,item_number,question,choices,correct_answer,explanation,skill)
    select a.id,ord,j->>'question',j->'choices',j->>'correctAnswer',j->>'explanation',j->>'skill'
     from jsonb_array_elements(draft) with ordinality as x(j,ord);
