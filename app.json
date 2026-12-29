@@ -30,6 +30,9 @@
       "bundler": "metro",
       "favicon": "./assets/favicon.png"
     },
+    "experiments": {
+      "baseUrl": "/deped-microlearning-app-3"
+    },
     "extra": {
       "appPurpose": "AI-assisted QR-based microlearning intervention for senior high school students"
     },

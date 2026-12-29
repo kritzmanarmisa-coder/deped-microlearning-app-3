@@ -38,12 +38,20 @@ function getUserDisplayName(user: any) {
 }
 
 function getOAuthRedirectUrl() {
+  if (Platform.OS === 'web') {
+    return window.location.origin +
+      '/deped-microlearning-app-3/';
+  }
+
   return Linking.createURL('auth/callback');
 }
-
 function cleanWebOAuthUrl() {
   if (Platform.OS === 'web' && typeof window !== 'undefined' && window.history?.replaceState) {
-    window.history.replaceState({}, document.title, window.location.origin);
+    window.history.replaceState(
+      {},
+      document.title,
+      window.location.pathname
+    );
   }
 }
 
