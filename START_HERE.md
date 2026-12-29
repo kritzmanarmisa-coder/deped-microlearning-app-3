@@ -1,3 +1,31 @@
+# Buluhaton AI | Assessment update
+
+This version uses deped-microlearning-app-3(2).zip. The update changes assessment creation, checks, answer ordering and equation display. The original video gate, 15 questions, mastery at 13/15, languages, complete tutor responses and answer recovery remain.
+
+## Update an existing classroom installation
+
+1. Back up your current app and database. Use test accounts first. Extract the ZIP and open the folder containing package.json. Restore the .env file from your original project. Check that its Supabase URL points to the intended project. Run npm ci.
+2. Between classes, open Supabase → SQL Editor. Run all of the updated supabase/classroom.sql even if you installed the earlier release. It keeps the existing class_start(sid_in uuid, num int) interface. Do not rerun schema.sql on an existing installation. The migration adds an answer-order reservation and makes old, unstarted drafts eligible for replacement. It leaves existing in-progress and graded questions unchanged.
+3. In the same project folder sign in, link to the matching Supabase project and publish the function.
+
+       npx supabase login
+       npx supabase link --project-ref YOUR_PROJECT_REF
+       npx supabase functions deploy ai-tutor
+
+4. Restart with npx expo start --clear and press W for a web test. Publish a new web export or mobile build using your usual process. The updated frontend is needed to improve the appearance of stored formulas. A fresh quiz needs both the SQL and the Edge Function.
+5. With test accounts, open two new quizzes and one reassessment. Check the displayed fractions, exponents and radicals on the smallest device you use. Verify a hint, the selected answer contrast, post-quiz explanations and the teacher conversation preview. An already started assessment deliberately retains its original question order and key.
+
+## What the checks cover
+
+- The generator asks for options with parallel grammar, similar lengths, comparable units and mathematical complexity. It asks for plausible errors in sign, substitution, calculation, formula choice, property identification and conceptual understanding. Words and symbols need not match exactly.
+- The app checks option lengths, duplication, simple fraction and decimal equivalence, missing fields, answer labels, KaTeX syntax and some incomplete expressions. A second model call solves the shuffled questions without seeing the proposed key. It checks for ambiguity, implausible distractors and more complicated equivalence. It cannot guarantee that every explanation, question or key is mathematically correct. Review sample sets before using them with students.
+- Rejected questions can be replaced in two additional rounds, subject to the time budget. The app will not publish a partial assessment. Additional calls can increase API cost and preparation time. The prior timing estimates do not cover the new review stage.
+- Each new 15-item key uses three letters four times each and one randomly selected letter three times. The generator rejects three identical answers in succession, repeating blocks and alphabetic runs. A unique database index prevents identical keys among new drafts and attempts for the same intervention. Older attempts are not backfilled. Individual questions can still overlap.
+- The same KaTeX component displays tutor and assessment math. The app can also recognize conventional dollar delimiters and common standalone plain-text formulas. Stored malformed prose may still need correction. Word exports retain their existing format.
+- Run npm test for answer-pattern, targeted repair, math, tutoring and recovery checks. Run npm run test:classroom for local database simulation. These tests use simulated AI responses. No OpenAI account is required for them.
+
+The notes below cover first-time configuration and the inherited classroom features.
+
 # Buluhaton AI | Classroom update
 
 This source package is based on deped-microlearning-app-3(1).zip. The existing model settings, lesson instructions, math display, teacher reports and 13/15 mastery threshold remain in place. Changes take effect only after the database, Edge Function and app are updated.

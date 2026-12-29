@@ -6,13 +6,13 @@ The simulated students queued calls against one local PGlite PostgreSQL backend.
 
 | Learners | Prepared quiz open p95 | Final grading p95 | Answers checked |
 |---:|---:|---:|---:|
-| 10 | 200 ms | 76 ms | 150 |
-| 20 | 83 ms | 88 ms | 300 |
-| 40 | 146 ms | 113 ms | 600 |
-| 80 | 307 ms | 428 ms | 1,200 |
-| 100 | 266 ms | 500 ms | 1,500 |
+| 10 | 95 ms | 44 ms | 150 |
+| 20 | 60 ms | 66 ms | 300 |
+| 40 | 138 ms | 122 ms | 600 |
+| 80 | 412 ms | 221 ms | 1,200 |
+| 100 | 597 ms | 244 ms | 1,500 |
 
-The script applied classroom.sql twice against the relevant tables from schema.sql. It checked ownership, duplicate reservation handling, the 24-slot cap, rejection of identical reordered sets, repeat starts, incomplete attempts, delayed updates, scores of 12–15, mastery status and repeated grading. Each repeated submission returned the original result message. The simulated chat test used mock responses at all five cohort sizes and checked that each learner received the expected reply. A separate device-storage mock checked offline restore, profile isolation and a new answer arriving during a pending sync.
+The script applied classroom.sql twice against the relevant tables from schema.sql. It checked ownership, duplicate reservation handling, the 24-slot cap, rejection of identical answer sequences and reordered question sets, repeat starts, incomplete attempts, delayed updates, scores of 12–15, mastery status and repeated grading. Each repeated submission returned the original result message. The simulated chat test used mock responses at all five cohort sizes and checked that each learner received the expected reply. A separate device-storage mock checked offline restore, profile isolation and a new answer arriving during a pending sync.
 
 The web, iOS and Android bundles exported and the frontend type check passed. No live student data, API credits or cloud deployments were used. A single backend does not reproduce production database parallelism, radio signal, browser rendering, video traffic, cloud cold starts or actual AI latency.
 

@@ -25,7 +25,8 @@ async function run(){
      return (await tx.query('select '+q+' as result',args)).rows[0].result;
    });
  }
- const mock=(id)=>Array.from({length:15},(_,i)=>({question:'Exercise '+id+' number '+i,choices:{A:'1',B:'2',C:'3',D:'4'},correctAnswer:'A',skill:'Signs',explanation:'Example'}));
+ const keys=new Map();
+ const mock=(id)=>Array.from({length:15},(_,i)=>({question:'Exercise '+id+' number '+i,choices:{A:'1',B:'2',C:'3',D:'4'},correctAnswer:keys.get(id)[i],skill:'Signs',explanation:'Example'}));
  for(const n of [10,20,40,80,100]){
   const users=Array.from({length:n},(_,i)=>({id:uuid(),index:i}));
   for(const u of users){
@@ -41,8 +42,10 @@ async function run(){
   assert.equal(wave.filter(r=>r.token).length,Math.min(n,24));
   assert.ok((await plan(users[0])).waiting);
   for(const u of users){
+    keys.set(u.id,(keys.size.toString(4).padStart(15,'0')).replace(/[0123]/g,v=>'ABCD'[Number(v)]));
     u.token=wave[u.index].token || (await plan(u)).token;
     if(u.index===1)assert.equal(await store(u,mock(users[0].id).reverse()),false);
+    if(u.index===1)assert.equal(await store(u,mock(u.id).map((q,i)=>({...q,correctAnswer:keys.get(users[0].id)[i]}))),false);
     assert.equal(await store(u,mock(u.id)),true);
     assert.equal((await plan(u)).ready,true);
   }
@@ -63,7 +66,7 @@ async function run(){
   await assert.rejects(save(users[0],true));
   for(let i=0;i<15;i++){
     await Promise.all(users.map(async u=>{
-      u.answers[u.attempt.items[i].id]=i<12+u.index%4?'A':'B';
+      u.answers[u.attempt.items[i].id]=i<12+u.index%4?keys.get(u.id)[i]:(keys.get(u.id)[i]==='A'?'B':'A');
       // Withhold several updates, then catch up with a cumulative snapshot.
       if(i<14 && (i<4 || i>8))await save(u,false);
     }));
