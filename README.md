@@ -1,4 +1,4 @@
-**Math update** — Read [START_HERE.md](START_HERE.md) for setup, testing and deployment.
+**Classroom update** — Follow [START_HERE.md](START_HERE.md) first. The sections below document the original project.
 
 # Buluhaton AI
 

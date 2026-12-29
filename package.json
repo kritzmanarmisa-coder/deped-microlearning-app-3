@@ -11,7 +11,9 @@
     "eas:configure": "npx eas-cli build:configure",
     "eas:preview:android": "npx eas-cli build --platform android --profile preview",
     "eas:development:android": "npx eas-cli build --platform android --profile development",
-    "eas:production:all": "npx eas-cli build --platform all --profile production"
+    "eas:production:all": "npx eas-cli build --platform all --profile production",
+    "test": "node scripts/check-tutor.cjs && node scripts/recovery-test.cjs",
+    "test:classroom": "node scripts/classroom-test.mjs"
   },
   "dependencies": {
     "@expo/metro-runtime": "~6.1.2",
@@ -37,6 +39,7 @@
     "react-native-webview": "^13.15.0"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.4",
     "@types/react": "~19.1.0",
     "supabase": "^2.102.0",
     "typescript": "~5.9.2"

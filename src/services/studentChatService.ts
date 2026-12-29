@@ -1,3 +1,4 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   FunctionsFetchError,
   FunctionsHttpError,
@@ -17,6 +18,7 @@ export type TutorMessage = {
   role: TutorMessageRole;
   content: string;
   createdAt: string;
+  pendingAttempt?: string;
   imageUrl?: string;
   messageType?: 'text' | 'visualization' | 'assessment';
 };
@@ -110,14 +112,6 @@ type AiTutorResponse = {
   promptVersion?: unknown;
 };
 
-type GeneratedAssessmentItem = {
-  question: string;
-  choices: Record<AssessmentChoiceLabel, string>;
-  correctAnswer: AssessmentChoiceLabel;
-  explanation: string;
-  skill: string;
-};
-
 const DEFAULT_TUTOR_SESSION: TutorSessionState = {
   stage: 'language_selection',
   completed: false,
@@ -143,6 +137,7 @@ function normalizeLearnerMessage(value: string): string {
 function toMessage(row: any): TutorMessage {
   return {
     id: row.id,
+    pendingAttempt: row.metadata?.pending ? row.metadata.attempt_id : undefined,
     role: row.role,
     content: row.content,
     createdAt: row.created_at,
@@ -214,6 +209,7 @@ async function invokeTutorFunction<T extends AiTutorResponse>(body: Record<strin
   }
 
   const { data, error } = await client.functions.invoke<T>('ai-tutor', {
+    timeout: 148000,
     headers: { Authorization: `Bearer ${authData.session.access_token}` },
     body,
   });
@@ -299,7 +295,7 @@ export async function getStudentLearningState(
       .maybeSingle(),
     client
       .from('ai_conversation_messages')
-      .select('id, role, content, image_url, message_type, created_at')
+      .select('id, role, content, image_url, message_type, metadata, created_at')
       .eq('profile_id', profileId)
       .eq('class_id', assignment.classId)
       .eq('intervention_id', assignment.interventionId)
@@ -318,8 +314,9 @@ export async function getStudentLearningState(
   if (tutorError) throw new Error(tutorError.message || 'Unable to restore the AI tutor session.');
 
   const tutorSession = toTutorSession(tutorRow);
-  const activeAssessment = tutorSession.id ? await getActiveAssessment(tutorSession.id) : undefined;
+  const activeAssessment = tutorSession.stage==='assessment' && tutorSession.id ? await getActiveAssessment(tutorSession.id) : undefined;
 
+  if(activeAssessment) await restoreQueued(session,activeAssessment);
   return {
     progress: {
       highestWatchedSeconds: Number(progressRow?.highest_watched_seconds || 0),
@@ -384,7 +381,7 @@ export async function ensureTutorGreeting(
   const tutorSession = await ensureTutorSessionRow(session, assignment);
   const { data: existing, error: existingError } = await client
     .from('ai_conversation_messages')
-    .select('id, role, content, image_url, message_type, created_at')
+    .select('id, role, content, image_url, message_type, metadata, created_at')
     .eq('profile_id', profileId)
     .eq('class_id', assignment.classId)
     .eq('intervention_id', assignment.interventionId)
@@ -404,7 +401,7 @@ export async function ensureTutorGreeting(
       content: greeting,
       message_type: 'text',
     })
-    .select('id, role, content, image_url, message_type, created_at')
+    .select('id, role, content, image_url, message_type, metadata, created_at')
     .single();
 
   if (error || !data) throw new Error(error?.message || 'Unable to start the AI tutor conversation.');
@@ -440,7 +437,7 @@ export async function setTutorLanguage(
       { profile_id: profileId, class_id: assignment.classId, intervention_id: assignment.interventionId, role: 'student', content: `I prefer ${label}.`, message_type: 'text' },
       { profile_id: profileId, class_id: assignment.classId, intervention_id: assignment.interventionId, role: 'assistant', content: reply, message_type: 'text' },
     ])
-    .select('id, role, content, image_url, message_type, created_at');
+    .select('id, role, content, image_url, message_type, metadata, created_at');
   if (error || !rows) throw new Error(error?.message || 'Unable to continue the tutor conversation.');
   return { messages: rows.map(toMessage), tutorSession: toTutorSession(updated) };
 }
@@ -462,7 +459,7 @@ export async function sendMessageToTutor(
   const recentHistory = [
     ...currentMessages.filter((message) => !message.id.startsWith('pending-')),
     { id: 'current-question', role: 'student' as const, content: trimmed, createdAt: new Date().toISOString() },
-  ].slice(-20).map((message) => ({ role: message.role, content: message.content }));
+  ].slice(-10).map((message) => ({ role: message.role, content: message.content }));
 
   const functionData = await invokeTutorFunction<AiTutorResponse>({
     action: 'chat',
@@ -484,7 +481,7 @@ export async function sendMessageToTutor(
       { profile_id: profileId, class_id: assignment.classId, intervention_id: assignment.interventionId, role: 'student', content: trimmed, message_type: 'text' },
       { profile_id: profileId, class_id: assignment.classId, intervention_id: assignment.interventionId, role: 'assistant', content: answer, image_url: imageUrl || null, message_type: imageUrl ? 'visualization' : 'text' },
     ])
-    .select('id, role, content, image_url, message_type, created_at');
+    .select('id, role, content, image_url, message_type, metadata, created_at');
 
   if (saveError || !savedRows || savedRows.length < 2) throw new Error(saveError?.message || 'The conversation could not be saved.');
   const studentRow = savedRows.find((row) => row.role === 'student');
@@ -493,119 +490,121 @@ export async function sendMessageToTutor(
   return { studentMessage: toMessage(studentRow), assistantMessage: toMessage(assistantRow) };
 }
 
-function validateGeneratedAssessment(value: unknown): GeneratedAssessmentItem[] {
-  const items = (value as any)?.items;
-  if (!Array.isArray(items) || items.length !== 15) {
-    throw new Error('The AI tutor could not prepare a complete 15-item assessment. Please try again.');
-  }
-  return items.map((item: any) => {
-    const choices = item?.choices;
-    const correctAnswer = String(item?.correctAnswer || '') as AssessmentChoiceLabel;
-    if (!item?.question || !choices?.A || !choices?.B || !choices?.C || !choices?.D || !['A', 'B', 'C', 'D'].includes(correctAnswer)) {
-      throw new Error('The generated assessment contained an invalid item. Please try again.');
+const preparing = new Map<string, Promise<void>>();
+const ready = new Set<string>();
+const delay = (ms:number) => new Promise<void>(r=>setTimeout(r,ms));
+function draftKey(t: TutorSessionState) { return [t.id,t.attemptCount+1,t.languagePreference].join(':'); }
+
+export function warmQuiz(assignment: AssignedIntervention, t: TutorSessionState): Promise<void> {
+  if (!t.id || !t.languagePreference || t.completed || t.stage==='assessment') return Promise.resolve();
+  const key = draftKey(t);
+  if (ready.has(key)) return Promise.resolve();
+  const current = preparing.get(key);
+  if (current) return current;
+  const task = (async () => {
+    let collisions = 0;
+    const deadline = Date.now() + 300000;
+    while (Date.now() < deadline) {
+      const result = await invokeTutorFunction<AiTutorResponse & {ready?:boolean; collision?:boolean}>({
+        action:'prepare_quiz', topic:assignment.topic, sessionId:t.id, attemptNumber:t.attemptCount+1,
+      });
+      if (result.ready) { ready.add(key); return; }
+      if (result.collision && ++collisions >= 3) break;
+      await delay(4000 + Math.random()*4500);
     }
-    return {
-      question: String(item.question),
-      choices: { A: String(choices.A), B: String(choices.B), C: String(choices.C), D: String(choices.D) },
-      correctAnswer,
-      explanation: String(item.explanation || 'Review the target competency and the situation described in the item.'),
-      skill: String(item.skill || 'Target competency'),
-    };
-  });
+    throw new Error('Your questions are still being prepared. Please try again.');
+  })().finally(()=>preparing.delete(key));
+  preparing.set(key, task);
+  return task;
 }
 
-export async function startAssessment(
-  session: StudentSession,
-  assignment: AssignedIntervention,
-  tutorSession: TutorSessionState,
-): Promise<{ assessment: AssessmentAttempt; tutorSession: TutorSessionState }> {
-  const client = requireSupabase();
-  const profileId = ensureProfileId(session);
-  if (tutorSession.completed) throw new Error('This intervention has already been completed.');
-  const ensured = tutorSession.id ? tutorSession : await ensureTutorSessionRow(session, assignment);
-
-  const { data: priorAttempts, error: priorAttemptError } = await client
-    .from('assessment_attempts')
-    .select('id')
-    .eq('tutor_session_id', ensured.id!);
-  if (priorAttemptError) throw new Error(priorAttemptError.message || 'Unable to review previous assessment attempts.');
-  const priorAttemptIds = (priorAttempts ?? []).map((row: any) => row.id);
-  let priorRows: Array<{ question: string }> = [];
-  if (priorAttemptIds.length > 0) {
-    const { data, error: priorError } = await client
-      .from('assessment_items')
-      .select('question')
-      .in('attempt_id', priorAttemptIds);
-    if (priorError) throw new Error(priorError.message || 'Unable to review previous assessment items.');
-    priorRows = (data ?? []) as Array<{ question: string }>;
+export async function startAssessment(session:StudentSession, assignment:AssignedIntervention, t:TutorSessionState) {
+  ensureProfileId(session);
+  if (!t.id || t.completed || !t.languagePreference) throw new Error('Please reopen the lesson and choose your language.');
+  const key = draftKey(t);
+  for (let i=0; i<2; i++) {
+    if (preparing.has(key)) await preparing.get(key);
+    const {data,error} = await requireSupabase().rpc('class_start',{sid_in:t.id,num:t.attemptCount+1});
+    if (error) throw new Error(error.message);
+    ready.delete(key);
+    if (data) {
+      const assessment:AssessmentAttempt = {id:data.id,attemptNumber:t.attemptCount+1,status:'in_progress',items:data.items.map(toAssessmentItem)};
+      return {assessment,tutorSession:toTutorSession(data.session)};
+    }
+    await warmQuiz(assignment,t);
   }
-
-  const functionData = await invokeTutorFunction<AiTutorResponse>({
-    action: 'generate_assessment',
-    topic: assignment.topic,
-    competency: assignment.competency,
-    description: assignment.description,
-    language: ensured.languagePreference || 'english',
-    previousQuestions: (priorRows ?? []).map((row: any) => row.question).slice(-60),
-    attemptNumber: ensured.attemptCount + 1,
-  });
-
-  const generated = validateGeneratedAssessment(functionData.assessment);
-  const nextAttemptNumber = ensured.attemptCount + 1;
-  const { data: attemptRow, error: attemptError } = await client
-    .from('assessment_attempts')
-    .insert({
-      tutor_session_id: ensured.id,
-      profile_id: profileId,
-      class_id: assignment.classId,
-      intervention_id: assignment.interventionId,
-      attempt_number: nextAttemptNumber,
-      status: 'in_progress',
-      total_items: 15,
-      prompt_version: 'buluhaton-tutor-v2.1-hiligaynon',
-    })
-    .select('id, attempt_number, status')
-    .single();
-  if (attemptError || !attemptRow) throw new Error(attemptError?.message || 'Unable to start the assessment.');
-
-  const { data: itemRows, error: itemError } = await client
-    .from('assessment_items')
-    .insert(generated.map((item, index) => ({
-      attempt_id: attemptRow.id,
-      item_number: index + 1,
-      question: item.question,
-      choices: item.choices,
-      correct_answer: item.correctAnswer,
-      explanation: item.explanation,
-      skill: item.skill,
-    })))
-    .select('id, item_number, question, choices, skill, student_answer');
-  if (itemError || !itemRows) throw new Error(itemError?.message || 'Unable to save the assessment items.');
-
-  const { data: updatedSession, error: sessionError } = await client
-    .from('student_tutor_sessions')
-    .update({ stage: 'assessment', assessment_attempt_count: nextAttemptNumber, updated_at: new Date().toISOString() })
-    .eq('id', ensured.id)
-    .select('id, language_preference, stage, completed, completed_at, mastery_score, mastery_summary, skill_gaps, assessment_attempt_count')
-    .single();
-  if (sessionError || !updatedSession) throw new Error(sessionError?.message || 'Unable to update the tutor session.');
-
-  return {
-    assessment: { id: attemptRow.id, attemptNumber: nextAttemptNumber, status: 'in_progress', items: itemRows.map(toAssessmentItem) },
-    tutorSession: toTutorSession(updatedSession),
-  };
+  throw new Error('Please reopen the intervention.');
 }
 
-export async function saveAssessmentAnswer(
-  assessmentItemId: string,
-  answer: AssessmentChoiceLabel,
-): Promise<void> {
-  const client = requireSupabase();
-  const { error } = await client
-    .from('assessment_items')
-    .update({ student_answer: answer, updated_at: new Date().toISOString() })
-    .eq('id', assessmentItemId);
-  if (error) throw new Error(error.message || 'Unable to save your answer.');
+// One durable snapshot per learner and attempt. A delayed response must never delete a newer snapshot.
+type Pending = {aid:string; answers:Record<string,AssessmentChoiceLabel>; finish:boolean};
+const queueKey = (s:StudentSession,id:string)=>'buluhaton:answers:'+ensureProfileId(s)+':'+id;
+const writing = new Map<string,Promise<void>>();
+function serialize<T>(key:string,job:()=>Promise<T>):Promise<T> {
+  const run = (writing.get(key) || Promise.resolve()).then(job);
+  const done = run.then(()=>{},()=>{});
+  writing.set(key,done);
+  void done.then(()=>{ if (writing.get(key)===done) writing.delete(key); });
+  return run;
+}
+export async function queueAnswers(s:StudentSession, a:AssessmentAttempt, finish:boolean) {
+  const key=queueKey(s,a.id);
+  const answers:Pending['answers']={};
+  for (const i of a.items) if(i.studentAnswer) answers[i.id]=i.studentAnswer;
+  await serialize(key,()=>AsyncStorage.setItem(key,JSON.stringify({aid:a.id,answers,finish})));
+}
+async function restoreQueued(s:StudentSession,a:AssessmentAttempt) {
+  const raw=await AsyncStorage.getItem(queueKey(s,a.id));
+  if (!raw) return;
+  const snapshot:Pending=JSON.parse(raw);
+  for (const item of a.items) item.studentAnswer=snapshot.answers[item.id] || item.studentAnswer;
+}
+function decodeResult(data:any) {
+  const {session,message,...rest}=data;
+  const result:AssessmentResult={...rest,feedbackMessage:toMessage(message)};
+  return {result,tutorSession:toTutorSession(session),interventionId:session.intervention_id as string,classId:session.class_id as string};
+}
+type Graded = ReturnType<typeof decodeResult>;
+const flushing=new Map<string,Promise<Graded | undefined>>();
+export function syncAnswers(s:StudentSession,id:string):Promise<Graded | undefined> {
+  const key=queueKey(s,id);
+  const current=flushing.get(key);
+  if(current) return current;
+  const task=(async()=>{
+    while(true){
+      const raw=await serialize(key,()=>AsyncStorage.getItem(key));
+      if(!raw) return;
+      const snapshot:Pending=JSON.parse(raw);
+      const controller=new AbortController();
+      const timer=setTimeout(()=>controller.abort(),15000);
+      const {data,error}=await Promise.resolve(requireSupabase().rpc('class_answers',snapshot)
+        .abortSignal(controller.signal)).finally(()=>clearTimeout(timer));
+      if(error) throw new Error(error.message);
+      await serialize(key,async()=>{
+        if(await AsyncStorage.getItem(key)===raw) await AsyncStorage.removeItem(key);
+      });
+      if(snapshot.finish) return decodeResult(data);
+    }
+  })().finally(()=>flushing.delete(key));
+  flushing.set(key,task);
+  return task;
+}
+
+// Drain pending submissions on the dashboard too, including after a reload.
+export async function recoverAnswers(session:StudentSession,assignments:AssignedIntervention[]) {
+  const prefix=queueKey(session,'');
+  const keys=(await AsyncStorage.getAllKeys()).filter(k=>k.startsWith(prefix));
+  let changed=false;
+  for(const key of keys){
+    const id=key.slice(prefix.length);
+    const graded=await syncAnswers(session,id);
+    if(!graded) continue;
+    changed=true;
+    const assignment=assignments.find(a=>a.interventionId===graded.interventionId && a.classId===graded.classId);
+    if(assignment && graded.result.feedbackMessage.pendingAttempt)
+      void requestFeedback(session,assignment,id,graded).catch(()=>undefined);
+  }
+  return changed;
 }
 
 export async function getAssessmentHint(
@@ -628,61 +627,28 @@ export async function getAssessmentHint(
   return answer;
 }
 
-export async function completeAssessmentAttempt(
-  session: StudentSession,
-  assignment: AssignedIntervention,
-  tutorSession: TutorSessionState,
-  attempt: AssessmentAttempt,
-): Promise<{ result: AssessmentResult; tutorSession: TutorSessionState }> {
-  const client = requireSupabase();
-  const profileId = ensureProfileId(session);
-  const { data: itemRows, error } = await client
-    .from('assessment_items')
-    .select('id, item_number, question, choices, correct_answer, explanation, skill, student_answer')
-    .eq('attempt_id', attempt.id)
-    .order('item_number', { ascending: true });
-  if (error || !itemRows) throw new Error(error?.message || 'Unable to evaluate the assessment.');
-  if (itemRows.length !== 15 || itemRows.some((row) => !row.student_answer)) {
-    throw new Error('Please answer all 15 items before submitting the assessment.');
-  }
-
-  const incorrectItems: IncorrectAssessmentItem[] = [];
-  const updates = itemRows.map((row) => {
-    const isCorrect = row.student_answer === row.correct_answer;
-    if (!isCorrect) {
-      incorrectItems.push({
-        itemNumber: Number(row.item_number),
-        question: row.question,
-        selectedAnswer: row.student_answer,
-        correctAnswer: row.correct_answer,
-        correctAnswerText: row.choices[row.correct_answer],
-        explanation: row.explanation,
-        skill: row.skill || 'Target competency',
-      });
+const feedbackJobs=new Map<string,Promise<TutorMessage>>();
+export function requestFeedback(session:StudentSession,assignment:AssignedIntervention,attemptId:string,graded?:Graded) {
+  const existing=feedbackJobs.get(attemptId);
+  if(existing) return existing;
+  const task=(async()=>{
+    if(!graded){
+      const {data,error}=await requireSupabase().rpc('class_answers',{aid:attemptId,answers:{},finish:true});
+      if(error) throw new Error(error.message);
+      graded=decodeResult(data);
     }
-    return client.from('assessment_items').update({ is_correct: isCorrect, updated_at: new Date().toISOString() }).eq('id', row.id);
-  });
-  await Promise.all(updates);
-
-  const score = 15 - incorrectItems.length;
-  const percentage = Math.round((score / 15) * 100);
-  const passed = score >= 13;
-  const skillGaps = Array.from(new Set(incorrectItems.map((item) => item.skill)));
-  const completedAt = new Date().toISOString();
-
-  const { error: attemptError } = await client
-    .from('assessment_attempts')
-    .update({
-      status: passed ? 'passed' : 'completed',
-      score,
-      percentage,
-      skill_gaps: skillGaps,
-      completed_at: completedAt,
-      updated_at: completedAt,
-    })
-    .eq('id', attempt.id);
-  if (attemptError) throw new Error(attemptError.message || 'Unable to save your assessment result.');
-
+    if(!graded.result.feedbackMessage.pendingAttempt) return graded.result.feedbackMessage;
+    return writeFeedback(session,assignment,graded);
+  })().finally(()=>feedbackJobs.delete(attemptId));
+  feedbackJobs.set(attemptId,task);
+  return task;
+}
+async function writeFeedback(session:StudentSession,assignment:AssignedIntervention,graded:Graded) {
+  const client=requireSupabase();
+  const profileId=ensureProfileId(session);
+  const {result:attempt,tutorSession}=graded;
+  const {score,percentage,passed,incorrectItems,skillGaps}=attempt;
+  const completedAt=new Date().toISOString();
   const functionData = await invokeTutorFunction<AiTutorResponse>({
     action: 'assessment_feedback',
     topic: assignment.topic,
@@ -721,54 +687,10 @@ export async function completeAssessmentAttempt(
     suggestedTeacherIntervention: String(rawTeacherFeedback.suggestedTeacherIntervention || 'Review the identified skill gaps using a brief scaffolded example, then provide another situational practice item.'),
   };
 
-  const masterySummary = passed
-    ? `Mastery achieved with ${score}/15 (${percentage}%).`
-    : `Current score: ${score}/15 (${percentage}%). Further guided practice is needed.`;
-
-  const { data: updatedSession, error: sessionError } = await client
-    .from('student_tutor_sessions')
-    .update({
-      stage: passed ? 'completed' : 'remediation',
-      completed: passed,
-      completed_at: passed ? completedAt : null,
-      mastery_score: score,
-      mastery_summary: masterySummary,
-      skill_gaps: skillGaps,
-      updated_at: completedAt,
-    })
-    .eq('id', tutorSession.id)
-    .select('id, language_preference, stage, completed, completed_at, mastery_score, mastery_summary, skill_gaps, assessment_attempt_count')
-    .single();
-  if (sessionError || !updatedSession) throw new Error(sessionError?.message || 'Unable to update your mastery status.');
-
-  await client.from('student_intervention_progress').update({
-    mastery_completed: passed,
-    mastery_completed_at: passed ? completedAt : null,
-    latest_score: score,
-    assessment_attempt_count: tutorSession.attemptCount,
-    updated_at: completedAt,
-  }).eq('profile_id', profileId).eq('class_id', assignment.classId).eq('intervention_id', assignment.interventionId);
-
-  const { data: feedbackRow, error: feedbackError } = await client
-    .from('ai_conversation_messages')
-    .insert({
-      profile_id: profileId,
-      class_id: assignment.classId,
-      intervention_id: assignment.interventionId,
-      role: 'assistant',
-      content: feedback,
-      message_type: 'assessment',
-      metadata: { attempt_id: attempt.id, score, percentage, passed, skill_gaps: skillGaps },
-    })
-    .select('id, role, content, image_url, message_type, created_at')
-    .single();
-  if (feedbackError || !feedbackRow) throw new Error(feedbackError?.message || 'Unable to save assessment feedback.');
-
-
   const { error: performanceFeedbackError } = await client
     .from('student_performance_feedback')
     .upsert({
-      attempt_id: attempt.id,
+      attempt_id: attempt.attemptId,
       profile_id: profileId,
       class_id: assignment.classId,
       intervention_id: assignment.interventionId,
@@ -789,18 +711,9 @@ export async function completeAssessmentAttempt(
     throw new Error(performanceFeedbackError.message || 'Unable to save the teacher performance feedback.');
   }
 
-  return {
-    result: {
-      attemptId: attempt.id,
-      attemptNumber: attempt.attemptNumber,
-      score,
-      totalItems: 15,
-      percentage,
-      passed,
-      incorrectItems,
-      skillGaps,
-      feedbackMessage: toMessage(feedbackRow),
-    },
-    tutorSession: toTutorSession(updatedSession),
-  };
+  const {data:row,error}=await client.from('ai_conversation_messages')
+    .update({content:feedback,metadata:{attempt_id:attempt.attemptId,score,percentage,passed,skill_gaps:skillGaps,pending:false}})
+    .eq('id',attempt.feedbackMessage.id).eq('profile_id',profileId).select('*').single();
+  if(error) throw new Error(error.message);
+  return toMessage(row);
 }

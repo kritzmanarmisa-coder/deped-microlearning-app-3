@@ -1,51 +1,44 @@
-# Buluhaton AI • Math update
+# Buluhaton AI | Classroom update
 
-Use this copy in a new folder. Keep your original ZIP as a backup. This update does not require any database migration. Do not rerun schema.sql against an existing project.
+This source package is based on deped-microlearning-app-3(1).zip. The existing model settings, lesson instructions, math display, teacher reports and 13/15 mastery threshold remain in place. Changes take effect only after the database, Edge Function and app are updated.
 
-## 1. Set up the app
+## 1. Check the code without using API credits
 
-Extract the ZIP, open the folder containing package.json in VS Code and select Terminal → New Terminal. Use Node.js 22 LTS or 24 LTS. Copy the original project's .env file into this folder alongside package.json. It should contain only EXPO_PUBLIC_SUPABASE_URL and EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY. If needed, fill in .env.example and save it as .env. Never put your OpenAI key in the frontend.
-
-Run these commands in order.
+Keep your original project. Extract this ZIP into a new folder. Open the folder containing package.json in VS Code. Use Node 22 or 24 and run these commands from Terminal → New Terminal.
 
     npm ci
     npm run typecheck
-    node scripts/check-tutor.cjs
-    npx expo start --clear
+    npm test
+    npm run test:classroom
 
-Press W for web. The local app still uses the deployed Supabase function. Stop Expo with Ctrl+C before continuing in the same terminal.
+The tests use synthetic records and a disposable, local PostgreSQL engine. They do not contact your school database or OpenAI. See CLASSROOM_TESTS.md for results and limits.
 
-## 2. Update your Supabase tutor
+## 2. Prepare a private test project
 
-Check that the OpenAI API project can access gpt-5.4-mini. In Supabase, select the intended project and go to Edge Functions → Secrets. Keep the existing OPENAI_API_KEY and OPENAI_IMAGE_MODEL. Record the previous model names for rollback. Set these two values without quotation marks.
+Use fictitious students for the initial trial. Your supplied schema disables row-level security and grants broad access to existing tables, including assessment items and student records. The update checks ownership in new learner RPCs and keeps drafts private. It leaves the existing permissions unchanged. Before real students use it, restrict direct table access, test row-level policies across learner and teacher accounts, and protect answer keys and student data. Enabling RLS alone without policies can break the app.
 
-    OPENAI_MODEL=gpt-5.4-mini
-    OPENAI_FALLBACK_MODEL=gpt-4.1-mini
+Copy the original .env into the extracted folder only if it points to the project you intend to use. Otherwise copy .env.example to .env and set the Supabase URL and publishable key. No OpenAI key or service role key belongs in this file.
 
-A saved model secret overrides the source default immediately. The backup is used for temporary server or network failures in chat. An access or billing error requires fixing the API configuration.
+## 3. Install in order
 
-Publish the frontend with math support before deploying the new prompt so old clients do not show raw LaTeX. Test in a separate project first if available. In the VS Code terminal, replace YOUR_PROJECT_REF with the project reference from the Supabase project URL.
+1. Back up your database and old app. For an existing installation open Supabase → SQL Editor → New query. Paste the entire contents of supabase/classroom.sql and click Run. The migration adds private drafts, indexes, RPCs and a trigger to preserve completed video progress. It can be run again. Do not rerun schema.sql on your existing database. For a brand-new isolated test project, first install the base schema and configure Google sign-in as described in README.md.
+2. In Supabase → Edge Functions → Secrets keep OPENAI_API_KEY, OPENAI_MODEL, OPENAI_FALLBACK_MODEL and OPENAI_IMAGE_MODEL. The supplied defaults are gpt-5.4-mini and gpt-4.1-mini for chat. The new function also reads the Supabase-provided server variables SUPABASE_URL, SUPABASE_ANON_KEY and SUPABASE_SERVICE_ROLE_KEY. Never paste server keys into frontend code.
+3. Run the commands below. Replace YOUR_PROJECT_REF with the intended Supabase reference. Check that the frontend points to the same project.
 
     npx supabase login
     npx supabase link --project-ref YOUR_PROJECT_REF
     npx supabase functions deploy ai-tutor
+    npx expo start --clear
 
-The new function uses 1,200 output tokens for primary chat and 800 for backup chat. It retains a 200-word learner limit and removes a trailing unfinished formula. The model is instructed to verify calculations. This is not a symbolic correctness checker. Review generated assessments before research use.
+4. Press W for web. Test the complete flow in CLASSROOM_TESTS.md. For a website run npx expo export --platform web and deploy the contents of dist to your chosen web host. Register its URL in the existing sign-in redirect settings. Rebuild installed mobile clients through your usual Expo process. Update all student devices before class.
+5. To roll back, restore the previous frontend and deploy the original ai-tutor from the backup. Leave the additive tables and records in place. The new progress trigger preserves the highest position and video completion on updates. If you use a manual progress-reset process, review that trigger first.
 
-## 3. Publish the frontend and verify
+## What students will see
 
-For local testing run npx expo start --clear and press W. For web hosting run the following and publish the contents of dist through your existing host. Keep your existing Google sign-in redirect configuration.
-
-    npx expo export --platform web
-
-For installed apps, rebuild and distribute through your usual Expo process. Test on the actual phones before class. The source ZIP excludes dependencies, local settings, build output and Git history. The lockfile restores dependencies. KaTeX fonts are bundled locally. If you update KaTeX, run node scripts/math-css.cjs to refresh them.
-
-Use test accounts with fictitious data. The inherited prototype database schema disables row-level security and grants broad access. Have your database access policies reviewed before using real student records. This update leaves those policies unchanged.
-
-1. Start a new ellipse conversation. Ask for a horizontal ellipse centered at (2, −1) with semi-axes 5 and 3. Expect squared (x−2) over 25 plus squared (y+1) over 9, equal to 1.
-2. Ask in Hiligaynon for the focal distance. Expect the square root of 25 minus 9 under the radical, giving 4.
-3. Check the question, choices, selected answer contrast, hints, missed-item review, feedback and teacher conversation preview. Check that answers can be tapped. The passing score remains 13/15.
-4. Confirm usage in the OpenAI project dashboard. Model changes may affect charges.
-5. Previously stored formulas display when surrounded by supported delimiters, including backslash-parentheses, backslash-brackets or paired double dollars. Unmarked text stays unchanged. Word transcript exports retain source notation.
-
-To roll back, restore your previous model secrets, deploy ai-tutor from your original project and republish its frontend. No records need to be deleted.
+- Use Upload for Supabase videos or Attach Link for an embeddable YouTube video. Direct videos retain progressive playback. New uploads use a one-day cache setting. This does not transcode an MP4 or create adaptive quality levels. For a Free project use small, web-ready MP4s under your actual bucket and project limits. Try a 720p export with readable equations and an MP4 optimized for fast start. Test unlisted YouTube links on school Wi-Fi before class.
+- Progress saves roughly every 15 seconds during viewing and also on pause, leaving the lesson and completion. Page closure can interrupt a final write. The latest locally stored progress is checked when reopening the same lesson. The tutor unlock threshold is still 95%.
+- After video completion and language selection, the app starts preparing a private 15-question draft while the student chats. It prepares another for remediation. This may incur API charges even if a student never starts the assessment. Each draft uses a new variation, and previous questions and skill gaps guide retakes. An unused draft is not a graded attempt. Identical normalized question sets for the same intervention are rejected, including reordered sets generated by this version. Some individual items and equivalent mathematical ideas may overlap.
+- Preparation allows up to 24 active reservations across this database. This is an initial setting for testing. A full class may need several waves. If the quiz is still being generated, Start waits for preparation. Failed preparations can be retried. A reservation expires after 155 seconds if the function stops unexpectedly. If usage limits are tight, lower the 24 in class_plan and rerun the migration. Longer queues can increase waits.
+- Chat shows “Buluhaton AI is thinking...” until the full reply arrives. Recent history is capped at ten messages for each request. Stored history is retained. Chat limits are per worker, with 16 active replies plus a bounded waiting list. The app guards repeated taps and coalesces identical simultaneous requests on the same worker. A separate relevance check is required for explicit picture requests. Image failure leaves the text reply available.
+- Save and Continue stores the answer on this device first. If connectivity drops, finish the loaded quiz on that device. A banner appears when offline or a sync fails. Reconnect and stay signed in until the server confirms the result. Reopening the same account on the same device retries pending saves. Do not clear browser storage, use private browsing, switch devices or uninstall while answers are pending. Unconfirmed selections are not saved. Fresh loads, video, tutor and hints require a connection.
+- The database grades the 15 answers together. The score and item review appear before AI feedback. A placeholder is updated in the conversation and the teacher report runs separately. The original return to the dashboard after passing remains. If a student closes the app during feedback generation, reopen that intervention online to resume pending feedback.

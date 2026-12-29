@@ -52,6 +52,7 @@ export async function uploadInterventionVideo(input: InterventionInput): Promise
   const blob = await response.blob();
 
   const { error } = await client.storage.from('intervention-videos').upload(fileName, blob, {
+    cacheControl: '86400',
     contentType: blob.type || 'video/mp4',
     upsert: false,
   });

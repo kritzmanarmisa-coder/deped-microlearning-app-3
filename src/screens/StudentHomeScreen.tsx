@@ -1,3 +1,5 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { AppState } from 'react-native';
 import { MathMessage } from '../components/MathMessage';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as DocumentPicker from 'expo-document-picker';
@@ -36,12 +38,12 @@ import {
   AssessmentAttempt,
   AssessmentChoiceLabel,
   AssessmentResult,
-  completeAssessmentAttempt,
+  requestFeedback, warmQuiz,
   ensureTutorGreeting,
   getAssessmentHint,
   getStudentLearningState,
   InterventionProgress,
-  saveAssessmentAnswer,
+  syncAnswers, queueAnswers, recoverAnswers,
   saveStudentVideoProgress,
   sendMessageToTutor,
   setTutorLanguage,
@@ -145,6 +147,19 @@ export function StudentHomeScreen({ session, onLogout, initialClassJoinToken, on
     void logStudentPortalEvent(session, 'student_portal_opened', 'dashboard').catch(() => undefined);
   }, []);
 
+
+  useEffect(()=>{
+    if(activePage==='interventionViewer' || !assignments.length) return;
+    let active=true;
+    let retry:ReturnType<typeof setTimeout>;
+    function sync(){
+      void recoverAnswers(session,assignments).then(changed=>{
+        if(changed && active) void refreshStudentData();
+      }).catch(()=>{if(active) retry=setTimeout(sync,12000);});
+    }
+    sync();
+    return ()=>{active=false;clearTimeout(retry);};
+  },[assignments,activePage,session.profileId]);
 
   useEffect(() => {
     if (!initialClassJoinToken) {
@@ -731,6 +746,76 @@ function StudentInterventionScreen({ assignment, onBackToInbox, onLearningComple
   const completionRedirectRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const chatScrollRef = useRef<ScrollView | null>(null);
 
+  const [syncNote,setSyncNote]=useState('');
+  const [videoNote,setVideoNote]=useState('');
+  const [offline,setOffline]=useState(false);
+  const [quizReady,setQuizReady]=useState(false);
+  const [finishing,setFinishing]=useState(false);
+  const [retryLoad,setRetryLoad]=useState(0);
+  const failedLoad=useRef(false);
+  const sending=useRef(false);
+  const starting=useRef(false);
+  const saving=useRef(false);
+  const lastGraded=useRef('');
+  const videoPending=useRef<VideoProgressSnapshot | null>(null);
+  const lastVideo=useRef<VideoProgressSnapshot | null>(null);
+  const videoKey='buluhaton:video:'+session.profileId+':'+assignment.assignmentId;
+
+  const mounted=useRef(true);
+  useEffect(()=>{
+    mounted.current=true;
+    return ()=>{mounted.current=false;};
+  },[]);
+  useEffect(()=>{
+    let active=true;
+    setQuizReady(false);
+    if (!progress.videoCompleted || !tutorSession.languagePreference || tutorSession.completed || activeAssessment || isLoadingChat) return;
+    const timer=setTimeout(()=>{
+      void warmQuiz(assignment,tutorSession).then(()=>{if(active)setQuizReady(true);}).catch(()=>{ /* retry on Start */ });
+    },500+Math.random()*5000);
+    return ()=>{active=false;clearTimeout(timer);};
+  },[assignment.assignmentId,tutorSession.id,tutorSession.attemptCount,tutorSession.languagePreference,progress.videoCompleted,activeAssessment?.id,isLoadingChat,tutorSession.completed]);
+
+  const pendingFeedback=messages.find(m=>m.pendingAttempt)?.pendingAttempt;
+  useEffect(()=>{
+    if(!pendingFeedback) return;
+    let stopped=false;
+    let timer:ReturnType<typeof setTimeout>;
+    let retries=0;
+    function run(){
+      void requestFeedback(session,assignment,pendingFeedback!).then(m=>{
+        if(!stopped) setMessages(list=>list.map(old=>old.id===m.id?m:old));
+      }).catch(()=>{if(!stopped && retries++<2) timer=setTimeout(run,12000*retries);});
+    }
+    run();
+    return ()=>{stopped=true;clearTimeout(timer);};
+  },[pendingFeedback]);
+
+  async function synchronize(id:string) {
+    try {
+      const graded=await syncAnswers(session,id);
+      if(!mounted.current) return;
+      setSyncNote('');
+      if(!graded || lastGraded.current===id) return;
+      lastGraded.current=id;
+      const {result}=graded;
+      setFinishing(false);
+      setTutorSession(graded.tutorSession);
+      setAssessmentResult(result);
+      setMessages(list=>[...list.filter(m=>m.id!==result.feedbackMessage.id),result.feedbackMessage]);
+      setActiveAssessment(undefined);
+      setAssessmentStarted(false);
+      setSelectedAnswer(undefined);
+      void requestFeedback(session,assignment,id,graded).catch(()=>undefined);
+      void logStudentPortalEvent(session,'assessment_completed',assignment.interventionId,{
+        class_id:assignment.classId,attempt_number:result.attemptNumber,score:result.score,
+        percentage:result.percentage,passed:result.passed,skill_gaps:result.skillGaps,
+      }).catch(()=>undefined);
+      if(result.passed) completionRedirectRef.current=setTimeout(onLearningCompleted,3500);
+    } catch {
+      setSyncNote('Saved on this device. Waiting for the server. Keep this lesson open to sync automatically.');
+    }
+  }
   useEffect(() => {
     let active = true;
     setIsLoadingChat(true);
@@ -742,16 +827,32 @@ function StudentInterventionScreen({ assignment, onBackToInbox, onLearningComple
     void getStudentLearningState(session, assignment)
       .then(async (state) => {
         if (!active) return;
+        const raw=await AsyncStorage.getItem(videoKey).catch(()=>null);
+        if(!active) return;
+        if(raw && !state.progress.videoCompleted) {
+          const v:VideoProgressSnapshot=JSON.parse(raw);
+          if(v.highestWatched>state.progress.highestWatchedSeconds) {
+            state.progress.highestWatchedSeconds=v.highestWatched;
+            state.progress.progressPercent=v.percentage;
+            videoPending.current=v;
+            void flushVideo(v);
+          }
+        }
+        failedLoad.current=false;
+        if(state.progress.videoCompleted && raw) void AsyncStorage.removeItem(videoKey).catch(()=>undefined);
         setInitialVideoState({ highestWatchedSeconds: state.progress.highestWatchedSeconds });
         setProgress(state.progress);
         setTutorSession(state.tutorSession);
-        setActiveAssessment(state.activeAssessment);
+
         if (state.activeAssessment) {
           const nextIndex = state.activeAssessment.items.findIndex((item) => !item.studentAnswer);
+          setFinishing(nextIndex<0);
           setCurrentItemIndex(nextIndex < 0 ? state.activeAssessment.items.length - 1 : nextIndex);
           setAssessmentStarted(state.activeAssessment.items.some((item) => Boolean(item.studentAnswer)));
+          if(nextIndex<0) await queueAnswers(session,state.activeAssessment,true);
           setSelectedAnswer(state.activeAssessment.items[nextIndex < 0 ? state.activeAssessment.items.length - 1 : nextIndex]?.studentAnswer);
         }
+        setActiveAssessment(state.activeAssessment);
         if (state.progress.videoCompleted) {
           completionHandledRef.current = true;
           if (state.messages.length > 0) {
@@ -768,7 +869,8 @@ function StudentInterventionScreen({ assignment, onBackToInbox, onLearningComple
         }
       })
       .catch((error) => {
-        if (active) setChatError(error instanceof Error ? error.message : 'Unable to load the learning conversation.');
+        failedLoad.current=true;
+        if (active) setChatError('Lesson unavailable. Reconnecting automatically…');
       })
       .finally(() => {
         if (active) setIsLoadingChat(false);
@@ -778,7 +880,7 @@ function StudentInterventionScreen({ assignment, onBackToInbox, onLearningComple
       active = false;
       if (completionRedirectRef.current) clearTimeout(completionRedirectRef.current);
     };
-  }, [assignment.assignmentId, assignment.classId, assignment.interventionId, session.profileId]);
+  }, [assignment.assignmentId, assignment.classId, assignment.interventionId, session.profileId,retryLoad]);
 
   useEffect(() => {
     if (!progress.videoCompleted) return;
@@ -786,7 +888,7 @@ function StudentInterventionScreen({ assignment, onBackToInbox, onLearningComple
     return () => clearTimeout(timer);
   }, [messages.length, progress.videoCompleted, activeAssessment?.id, assessmentResult?.attemptId]);
 
-  const handleVideoProgress = useCallback((snapshot: VideoProgressSnapshot) => {
+  const updateLocalVideo = useCallback((snapshot: VideoProgressSnapshot) => {
     setProgress((current) => {
       const nextHighest = Math.max(current.highestWatchedSeconds, snapshot.highestWatched);
       const nextDuration = Math.max(current.durationSeconds, snapshot.duration);
@@ -796,15 +898,7 @@ function StudentInterventionScreen({ assignment, onBackToInbox, onLearningComple
       return { ...current, highestWatchedSeconds: nextHighest, durationSeconds: nextDuration, progressPercent: nextPercent };
     });
 
-    const now = Date.now();
-    if (now - lastProgressSaveRef.current < 5000) return;
-    lastProgressSaveRef.current = now;
-    void saveStudentVideoProgress(session, assignment, {
-      highestWatchedSeconds: snapshot.highestWatched,
-      durationSeconds: snapshot.duration,
-      progressPercent: snapshot.percentage,
-    }).catch(() => undefined);
-  }, [assignment, session]);
+  }, []);
 
   const handleVideoCompleted = useCallback(async (snapshot: VideoProgressSnapshot) => {
     if (completionHandledRef.current) return;
@@ -817,11 +911,11 @@ function StudentInterventionScreen({ assignment, onBackToInbox, onLearningComple
         progressPercent: Math.max(95, snapshot.percentage),
         videoCompleted: true,
       });
-      setProgress(savedProgress);
       const started = await ensureTutorGreeting(session, assignment);
+      setProgress(savedProgress);
       setMessages(started.messages);
       setTutorSession(started.tutorSession);
-      await logStudentPortalEvent(session, 'intervention_video_completed', assignment.interventionId, {
+      void logStudentPortalEvent(session, 'intervention_video_completed', assignment.interventionId, {
         class_id: assignment.classId,
         progress_percent: savedProgress.progressPercent,
         highest_watched_seconds: savedProgress.highestWatchedSeconds,
@@ -832,8 +926,78 @@ function StudentInterventionScreen({ assignment, onBackToInbox, onLearningComple
     }
   }, [assignment, session]);
 
+  const flushVideo=useCallback(async(snapshot:VideoProgressSnapshot)=>{
+    if (!snapshot.duration || !snapshot.highestWatched || completionHandledRef.current) return;
+    videoPending.current=snapshot;
+    try {
+      await AsyncStorage.setItem(videoKey,JSON.stringify(snapshot));
+    } catch { setVideoNote('Local storage unavailable. Keep this lesson open.'); }
+    if(snapshot.percentage>=95) {
+      await handleVideoCompleted(snapshot);
+      if(!completionHandledRef.current) return;
+    } else {
+      try {
+        await saveStudentVideoProgress(session,assignment,{highestWatchedSeconds:snapshot.highestWatched,durationSeconds:snapshot.duration,progressPercent:snapshot.percentage});
+      } catch { setVideoNote('Video progress pending. Retrying automatically.'); return; }
+    }
+    if(videoPending.current===snapshot){
+      videoPending.current=null;
+      setVideoNote('');
+      void AsyncStorage.removeItem(videoKey).catch(()=>undefined);
+    }
+  },[videoKey,handleVideoCompleted,assignment,session]);
+
+  const handleVideoProgress=useCallback((snapshot:VideoProgressSnapshot)=>{
+    const previous=lastVideo.current;
+    lastVideo.current=snapshot;
+    updateLocalVideo(snapshot);
+    if(snapshot.percentage>=95 || completionHandledRef.current) return;
+    if(!snapshot.paused && (previous?.highestWatched===snapshot.highestWatched || Date.now()-lastProgressSaveRef.current<15000)) return;
+    lastProgressSaveRef.current=Date.now();
+    void flushVideo(snapshot);
+  },[flushVideo,updateLocalVideo]);
+
+  useEffect(()=>{
+    const id=activeAssessment?.id;
+    function retry(){
+      const disconnected=Platform.OS==='web' && navigator.onLine===false;
+      setOffline(disconnected);
+      if(disconnected) return;
+      if(failedLoad.current){failedLoad.current=false;setRetryLoad(v=>v+1);}
+      if(id) void synchronize(id);
+      if(videoPending.current && !completionHandledRef.current) void flushVideo(videoPending.current);
+    }
+    retry();
+    const timer=setInterval(retry,8000);
+    if(Platform.OS==='web'){
+      window.addEventListener('online',retry);
+      window.addEventListener('offline',retry);
+    }
+    return ()=>{
+      clearInterval(timer);
+      if(Platform.OS==='web'){
+        window.removeEventListener('online',retry);
+        window.removeEventListener('offline',retry);
+      }
+    };
+  },[activeAssessment?.id,flushVideo]);
+  useEffect(()=>{
+    function leave(){
+      const v=lastVideo.current;
+      if(v && v.percentage<95 && !completionHandledRef.current) void flushVideo(v);
+    }
+    const listener=AppState.addEventListener('change',state=>{if(state!=='active')leave();});
+    if(Platform.OS==='web') window.addEventListener('pagehide',leave);
+    return ()=>{
+      listener.remove();
+      if(Platform.OS==='web') window.removeEventListener('pagehide',leave);
+      leave();
+    };
+  },[flushVideo]);
+
   async function chooseLanguage(language: TutorLanguage) {
-    if (isSending || tutorSession.completed) return;
+    if (isSending || tutorSession.completed || sending.current) return;
+    sending.current=true;
     setIsSending(true);
     setChatError('');
     try {
@@ -843,6 +1007,7 @@ function StudentInterventionScreen({ assignment, onBackToInbox, onLearningComple
     } catch (error) {
       setChatError(error instanceof Error ? error.message : 'Unable to save the language preference.');
     } finally {
+      sending.current=false;
       setIsSending(false);
     }
   }
@@ -850,6 +1015,8 @@ function StudentInterventionScreen({ assignment, onBackToInbox, onLearningComple
   async function sendMessage() {
     const trimmed = messageText.trim();
     if (!trimmed || !progress.videoCompleted || isSending || tutorSession.completed || !tutorSession.languagePreference || activeAssessment) return;
+    if(sending.current || starting.current) return;
+    sending.current=true;
     const optimisticMessage: TutorMessage = {
       id: `pending-${Date.now()}`,
       role: 'student',
@@ -868,7 +1035,7 @@ function StudentInterventionScreen({ assignment, onBackToInbox, onLearningComple
         result.studentMessage,
         result.assistantMessage,
       ]);
-      await logStudentPortalEvent(session, 'ai_tutor_question_asked', assignment.interventionId, {
+      void logStudentPortalEvent(session, 'ai_tutor_question_asked', assignment.interventionId, {
         class_id: assignment.classId,
         question: trimmed,
       }).catch(() => undefined);
@@ -881,12 +1048,14 @@ function StudentInterventionScreen({ assignment, onBackToInbox, onLearningComple
       setMessageText(trimmed);
       setChatError(error instanceof Error ? error.message : 'The AI tutor could not answer right now.');
     } finally {
+      sending.current=false;
       setIsSending(false);
     }
   }
 
   async function prepareAssessment() {
-    if (isAssessmentLoading || tutorSession.completed) return;
+    if (isAssessmentLoading || tutorSession.completed || starting.current || sending.current || activeAssessment) return;
+    starting.current=true;
     setIsAssessmentLoading(true);
     setChatError('');
     setAssessmentResult(undefined);
@@ -895,12 +1064,15 @@ function StudentInterventionScreen({ assignment, onBackToInbox, onLearningComple
       const result = await startAssessment(session, assignment, tutorSession);
       setTutorSession(result.tutorSession);
       setActiveAssessment(result.assessment);
-      setAssessmentStarted(false);
-      setCurrentItemIndex(0);
-      setSelectedAnswer(undefined);
+      const index=result.assessment.items.findIndex(i=>!i.studentAnswer);
+      setFinishing(index<0);
+      setAssessmentStarted(index!==0);
+      setCurrentItemIndex(index<0?14:index);
+      setSelectedAnswer(result.assessment.items[index<0?14:index]?.studentAnswer);
     } catch (error) {
       setChatError(error instanceof Error ? error.message : 'Unable to prepare the assessment.');
     } finally {
+      starting.current=false;
       setIsAssessmentLoading(false);
     }
   }
@@ -922,47 +1094,25 @@ function StudentInterventionScreen({ assignment, onBackToInbox, onLearningComple
   }
 
   async function submitCurrentAnswer() {
-    if (!activeAssessment || !selectedAnswer || isAssessmentLoading) return;
-    const item = activeAssessment.items[currentItemIndex];
-    if (!item) return;
-    setIsAssessmentLoading(true);
+    if(!activeAssessment || !selectedAnswer || saving.current || finishing || isAssessmentLoading) return;
+    saving.current=true;
     setChatError('');
     try {
-      await saveAssessmentAnswer(item.id, selectedAnswer);
-      const updatedItems = activeAssessment.items.map((entry, index) => index === currentItemIndex ? { ...entry, studentAnswer: selectedAnswer } : entry);
-      const updatedAttempt = { ...activeAssessment, items: updatedItems };
-      setActiveAssessment(updatedAttempt);
+      const items=activeAssessment.items.map((item,i)=>i===currentItemIndex?{...item,studentAnswer:selectedAnswer}:item);
+      const updated={...activeAssessment,items};
+      const final=currentItemIndex===items.length-1;
+      await queueAnswers(session,updated,final);
+      setActiveAssessment(updated);
       setAssessmentHint('');
-
-      if (currentItemIndex < updatedItems.length - 1) {
-        const nextIndex = currentItemIndex + 1;
-        setCurrentItemIndex(nextIndex);
-        setSelectedAnswer(updatedItems[nextIndex]?.studentAnswer);
-      } else {
-        const completed = await completeAssessmentAttempt(session, assignment, tutorSession, updatedAttempt);
-        setTutorSession(completed.tutorSession);
-        setAssessmentResult(completed.result);
-        setMessages((current) => [...current, completed.result.feedbackMessage]);
-        setActiveAssessment(undefined);
-        setAssessmentStarted(false);
-        setSelectedAnswer(undefined);
-        await logStudentPortalEvent(session, 'assessment_completed', assignment.interventionId, {
-          class_id: assignment.classId,
-          attempt_number: completed.result.attemptNumber,
-          score: completed.result.score,
-          percentage: completed.result.percentage,
-          passed: completed.result.passed,
-          skill_gaps: completed.result.skillGaps,
-        }).catch(() => undefined);
-        if (completed.result.passed) {
-          completionRedirectRef.current = setTimeout(onLearningCompleted, 3500);
-        }
+      if(final) setFinishing(true);
+      else {
+        setCurrentItemIndex(currentItemIndex+1);
+        setSelectedAnswer(items[currentItemIndex+1]?.studentAnswer);
       }
-    } catch (error) {
-      setChatError(error instanceof Error ? error.message : 'Unable to save the assessment answer.');
-    } finally {
-      setIsAssessmentLoading(false);
-    }
+      void synchronize(updated.id);
+    } catch {
+      setChatError('Unable to save on this device. Free up storage and try again.');
+    } finally { saving.current=false; }
   }
 
   if (isLoadingChat) {
@@ -980,6 +1130,7 @@ function StudentInterventionScreen({ assignment, onBackToInbox, onLearningComple
 
   return (
     <View style={styles.chatScreen}>
+      {offline || syncNote || videoNote ? <Text accessibilityLiveRegion="polite" style={styles.assessmentInstruction}>{syncNote || videoNote || 'Offline. Saved quiz answers will sync when your connection returns.'}</Text> : null}
       <ScrollView contentContainerStyle={styles.chatMessagesContent} keyboardShouldPersistTaps="handled" ref={chatScrollRef}>
         <View style={styles.assistantVideoBubble}>
           <View style={styles.messageRoleRow}>
@@ -1000,7 +1151,7 @@ function StudentInterventionScreen({ assignment, onBackToInbox, onLearningComple
           <TrackedVideoPlayer
             alreadyCompleted={progress.videoCompleted}
             initialHighestWatched={initialVideoState.highestWatchedSeconds}
-            onCompleted={handleVideoCompleted}
+            onCompleted={flushVideo}
             onProgress={handleVideoProgress}
             uri={assignment.videoUri}
           />
@@ -1077,7 +1228,7 @@ function StudentInterventionScreen({ assignment, onBackToInbox, onLearningComple
                         accessibilityRole="button"
                         accessibilityLabel={label + ". " + currentAssessmentItem.choices[label]}
                         key={label}
-                        onPress={() => setSelectedAnswer(label)}
+                        disabled={finishing} onPress={() => setSelectedAnswer(label)}
                         style={({ pressed }) => [
                           styles.assessmentChoice,
                           selectedAnswer === label && styles.assessmentChoiceSelected,
@@ -1091,7 +1242,7 @@ function StudentInterventionScreen({ assignment, onBackToInbox, onLearningComple
                     {assessmentHint ? <View style={styles.hintBox}><Text style={styles.hintTitle}>Tutor hint</Text><MathMessage style={styles.hintText} content={assessmentHint} /></View> : null}
                     <View style={styles.assessmentActionRow}>
                       <AppButton disabled={isAssessmentLoading} title={isAssessmentLoading ? 'Preparing...' : 'Need a Hint'} onPress={() => void requestHint()} variant="outline" style={styles.assessmentActionButton} />
-                      <AppButton disabled={!selectedAnswer || isAssessmentLoading} title={currentItemIndex === 14 ? 'Submit Assessment' : 'Save and Continue'} onPress={() => void submitCurrentAnswer()} style={styles.assessmentActionButton} />
+                      <AppButton disabled={finishing || !selectedAnswer || isAssessmentLoading} title={finishing ? 'Syncing submission…' : currentItemIndex === 14 ? 'Submit Assessment' : 'Save and Continue'} onPress={() => void submitCurrentAnswer()} style={styles.assessmentActionButton} />
                     </View>
                   </>
                 ) : null}
@@ -1126,9 +1277,9 @@ function StudentInterventionScreen({ assignment, onBackToInbox, onLearningComple
 
             {tutorSession.languagePreference && !activeAssessment && !assessmentResult && !readOnly ? (
               <View style={styles.assessmentPromptCard}>
-                <Text style={styles.assessmentPromptTitle}>Ready to check your mastery?</Text>
+                <Text style={styles.assessmentPromptTitle}>{quizReady ? 'Your assessment is ready.' : 'Ready to check your mastery?'}</Text>
                 <Text style={styles.assessmentPromptText}>Continue asking questions, or begin a new 15-item assessment when you are ready.</Text>
-                <AppButton disabled={isAssessmentLoading} title={isAssessmentLoading ? 'Generating Assessment...' : 'Start 15-Item Assessment'} onPress={() => void prepareAssessment()} />
+                <AppButton disabled={isAssessmentLoading} title={isAssessmentLoading ? 'Preparing your questions…' : 'Start 15-Item Assessment'} onPress={() => void prepareAssessment()} />
               </View>
             ) : null}
 

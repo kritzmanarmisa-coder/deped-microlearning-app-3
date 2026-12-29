@@ -34,18 +34,18 @@ function buildEmbedHtml(
   const common = `
 const channel='${channelId}';let maxWatched=${Math.max(0, initialHighestWatched)};let completed=${alreadyCompleted ? 'true' : 'false'};let completionSent=completed;
 function send(payload){window.parent.postMessage(Object.assign({channel:channel},payload),'*');}
-function report(current,duration){
+function report(current,duration,paused=false){
  if(!completed && current>maxWatched+${SEEK_TOLERANCE_SECONDS}) return false;
  if(current<=maxWatched+${SEEK_TOLERANCE_SECONDS}) maxWatched=Math.max(maxWatched,current);
  const percentage=duration>0?Math.min(100,(maxWatched/duration)*100):0;
- send({type:'progress',currentTime:current,duration:duration,highestWatched:maxWatched,percentage:percentage});
+ send({type:'progress',paused:paused,currentTime:current,duration:duration,highestWatched:maxWatched,percentage:percentage});
  if(!completionSent && percentage>=${COMPLETION_PERCENTAGE}){completed=true;completionSent=true;send({type:'completed',currentTime:current,duration:duration,highestWatched:maxWatched,percentage:percentage});}
  return true;
 }`;
 
   if (kind === 'youtube') {
     return `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"/><style>html,body,#player{margin:0;width:100%;height:100%;background:#000;overflow:hidden}</style></head><body><div id="player"></div><script>${common}
-let player;function onYouTubeIframeAPIReady(){player=new YT.Player('player',{videoId:'${videoId}',playerVars:{controls:1,playsinline:1,rel:0,modestbranding:1},events:{onReady:function(){if(maxWatched>0)player.seekTo(maxWatched,true);}}});setInterval(function(){if(!player||typeof player.getCurrentTime!=='function')return;const current=Number(player.getCurrentTime()||0),duration=Number(player.getDuration()||0);if(!report(current,duration)){player.seekTo(maxWatched,true);}},1000);}</script><script src="https://www.youtube.com/iframe_api"></script></body></html>`;
+let player;function onYouTubeIframeAPIReady(){player=new YT.Player('player',{videoId:'${videoId}',playerVars:{controls:1,playsinline:1,rel:0,modestbranding:1},events:{onStateChange:function(e){if(e.data===2)report(player.getCurrentTime(),player.getDuration(),true);},onReady:function(){if(maxWatched>0)player.seekTo(maxWatched,true);}}});setInterval(function(){if(!player||typeof player.getCurrentTime!=='function')return;const current=Number(player.getCurrentTime()||0),duration=Number(player.getDuration()||0);if(!report(current,duration)){player.seekTo(maxWatched,true);}},1000);}</script><script src="https://www.youtube.com/iframe_api"></script></body></html>`;
   }
 
   return `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"/><style>html,body,#player{margin:0;width:100%;height:100%;background:#000;overflow:hidden}</style></head><body><div id="player"></div><script src="https://player.vimeo.com/api/player.js"></script><script>${common}
@@ -82,6 +82,7 @@ function EmbeddedWebPlayerComponent(
       if (!event.data || event.data.channel !== channelId) return;
       const payload = event.data as VideoProgressSnapshot & { type: string };
       const snapshot = {
+        paused: payload.paused,
         currentTime: Number(payload.currentTime || 0),
         duration: Number(payload.duration || 0),
         highestWatched: Number(payload.highestWatched || 0),
@@ -206,8 +207,11 @@ function DirectWebPlayerComponent(props: TrackedVideoPlayerProps) {
     controls: true,
     controlsList: props.alreadyCompleted ? undefined : 'nodownload',
     onEnded: handleEnded,
+    onPause: (e: React.SyntheticEvent<HTMLVideoElement>) => {
+      handleTimeUpdate(e);
+      onProgressRef.current({...createSnapshot(e.currentTarget),paused:true});
+    },
     onLoadedMetadata: handleLoadedMetadata,
-    onPause: (event: React.SyntheticEvent<HTMLVideoElement>) => emitProgress(event.currentTarget, true),
     onSeeking: handleSeeking,
     onTimeUpdate: handleTimeUpdate,
     playsInline: true,

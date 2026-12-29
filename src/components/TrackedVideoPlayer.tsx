@@ -5,6 +5,7 @@ import { WebView } from 'react-native-webview';
 import { colors, radii, spacing } from '../constants/theme';
 
 export type VideoProgressSnapshot = {
+  paused?: boolean;
   currentTime: number;
   duration: number;
   highestWatched: number;
@@ -44,7 +45,7 @@ let completed=${alreadyCompleted ? 'true' : 'false'};
 let completionSent=completed;
 let player;
 function send(payload){window.ReactNativeWebView.postMessage(JSON.stringify(payload));}
-function report(){
+function report(paused=false){
   if(!player || typeof player.getCurrentTime!=='function') return;
   const current=Number(player.getCurrentTime()||0);
   const duration=Number(player.getDuration()||0);
@@ -54,7 +55,7 @@ function report(){
   }
   if(current<=maxWatched+${SEEK_TOLERANCE_SECONDS}) maxWatched=Math.max(maxWatched,current);
   const percentage=duration>0?Math.min(100,(maxWatched/duration)*100):0;
-  send({type:'progress',currentTime:current,duration:duration,highestWatched:maxWatched,percentage:percentage});
+  send({type:'progress',paused:paused,currentTime:current,duration:duration,highestWatched:maxWatched,percentage:percentage});
   if(!completionSent && percentage>=${COMPLETION_PERCENTAGE}){
     completed=true;completionSent=true;
     send({type:'completed',currentTime:current,duration:duration,highestWatched:maxWatched,percentage:percentage});
@@ -64,7 +65,7 @@ function onYouTubeIframeAPIReady(){
   player=new YT.Player('player',{
     videoId:'${videoId}',
     playerVars:{controls:1,playsinline:1,rel:0,modestbranding:1},
-    events:{onReady:function(){if(initialMax>0){player.seekTo(initialMax,true);}}}
+    events:{onStateChange:function(e){if(e.data===2)report(true);},onReady:function(){if(initialMax>0){player.seekTo(initialMax,true);}}}
   });
   setInterval(report,1000);
 }
@@ -129,6 +130,7 @@ function EmbeddedTrackedPlayerComponent(
     try {
       const payload = JSON.parse(raw) as VideoProgressSnapshot & { type: string };
       const snapshot: VideoProgressSnapshot = {
+        paused: payload.paused,
         currentTime: Number(payload.currentTime || 0),
         duration: Number(payload.duration || 0),
         highestWatched: Number(payload.highestWatched || 0),
@@ -193,6 +195,13 @@ function DirectTrackedPlayerComponent(props: TrackedVideoPlayerProps) {
       }
     });
 
+    const pauseSubscription=player.addListener('playingChange',({isPlaying})=>{
+      const duration=durationRef.current;
+      if(!isPlaying && duration>0 && highestWatchedRef.current>0) {
+        const highestWatched=highestWatchedRef.current;
+        onProgressRef.current({currentTime:player.currentTime,duration,highestWatched,percentage:Math.min(100,100*highestWatched/duration),paused:true});
+      }
+    });
     const timeSubscription = player.addListener('timeUpdate', ({ currentTime }) => {
       const duration = durationRef.current || Number(player.duration || 0);
 
@@ -230,6 +239,7 @@ function DirectTrackedPlayerComponent(props: TrackedVideoPlayerProps) {
 
     return () => {
       sourceSubscription.remove();
+      pauseSubscription.remove();
       timeSubscription.remove();
     };
   }, [player]);

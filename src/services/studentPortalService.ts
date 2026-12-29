@@ -80,27 +80,13 @@ async function findStudentRecords(session: StudentSession): Promise<StudentRecor
   const profileId = ensureProfileId(session);
   const email = normalizeEmail(session.email);
 
-  const { data: profileMatches, error: profileMatchError } = await client
-    .from('student_records')
-    .select('id, profile_id, email')
-    .eq('profile_id', profileId);
-
-  if (profileMatchError) {
-    throw new Error(profileMatchError.message || 'Unable to find your linked student record.');
-  }
-
-  let emailMatches: StudentRecordRow[] = [];
-  if (email) {
-    const { data, error } = await client
-      .from('student_records')
-      .select('id, profile_id, email')
-      .ilike('email', email);
-
-    if (error) {
-      throw new Error(error.message || 'Unable to find the student record for your Google email.');
-    }
-    emailMatches = (data ?? []) as StudentRecordRow[];
-  }
+  const [{data:profileMatches,error:profileMatchError},emailResult]=await Promise.all([
+    client.from('student_records').select('id, profile_id, email').eq('profile_id', profileId),
+    email ? client.from('student_records').select('id, profile_id, email').ilike('email',email)
+          : Promise.resolve({data:[],error:null}),
+  ]);
+  if(profileMatchError || emailResult.error) throw new Error(profileMatchError?.message || emailResult.error?.message || 'Cannot find student records.');
+  const emailMatches=(emailResult.data??[]) as StudentRecordRow[];
 
   const rowMap = new Map<string, StudentRecordRow>();
   for (const row of [...((profileMatches ?? []) as StudentRecordRow[]), ...emailMatches]) {
@@ -266,35 +252,18 @@ export async function getAssignedInterventions(session: StudentSession): Promise
     return [];
   }
 
-  const { data: classData, error: classError } = await client
-    .from('class_records')
-    .select('id, section, school_year_key, intervention_id, created_at')
-    .in('id', classIds)
-    .order('created_at', { ascending: false });
-
-  if (classError) {
-    throw new Error(classError.message || 'Unable to load your assigned classes.');
-  }
-
-  const classes = (classData ?? []) as ClassRecordRow[];
-  const interventionIds = Array.from(
-    new Set(classes.map((classRecord) => classRecord.intervention_id).filter((id): id is string => Boolean(id))),
-  );
-
-  if (interventionIds.length === 0) {
-    return [];
-  }
-
-  const { data: interventionData, error: interventionError } = await client
-    .from('interventions')
-    .select('id, subject_name, topic, competency, description, video_source_type, video_uri, video_name, created_at, updated_at')
-    .in('id', interventionIds);
-
-  if (interventionError) {
-    throw new Error(interventionError.message || 'Unable to load your assigned interventions.');
-  }
-
-  const interventions = (interventionData ?? []) as InterventionRow[];
+  const profileId = ensureProfileId(session);
+  const [{data:classData,error:classError},{data:tutorSessions,error:tutorSessionError}]=await Promise.all([
+    client.from('class_records')
+      .select('id, section, school_year_key, intervention_id, created_at, lesson:interventions(id, subject_name, topic, competency, description, video_source_type, video_uri, video_name, created_at, updated_at)')
+      .in('id',classIds).order('created_at',{ascending:false}),
+    client.from('student_tutor_sessions')
+      .select('class_id, intervention_id, completed, mastery_score, assessment_attempt_count')
+      .eq('profile_id',profileId).in('class_id',classIds)
+  ]);
+  if(classError) throw new Error(classError.message);
+  const classes=(classData??[]) as ClassRecordRow[];
+  const interventions:InterventionRow[]=(classData??[]).flatMap((row:any)=>row.lesson||[]);
   const interventionMap = new Map(interventions.map((intervention) => [intervention.id, intervention]));
 
   const baseAssignments = classes.flatMap((classRecord) => {
@@ -319,13 +288,6 @@ export async function getAssignedInterventions(session: StudentSession): Promise
       updatedAt: intervention.updated_at,
     }];
   });
-
-  const profileId = ensureProfileId(session);
-  const { data: tutorSessions, error: tutorSessionError } = await client
-    .from('student_tutor_sessions')
-    .select('class_id, intervention_id, completed, mastery_score, assessment_attempt_count')
-    .eq('profile_id', profileId)
-    .in('class_id', classIds);
 
   if (tutorSessionError) {
     throw new Error(tutorSessionError.message || 'Unable to load intervention completion status.');
