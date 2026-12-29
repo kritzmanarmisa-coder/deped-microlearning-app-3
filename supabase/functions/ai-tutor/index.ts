@@ -25,7 +25,17 @@ type OpenAiRequestError = Error & {
   requestId?: string | null;
 };
 
-const TUTOR_PROMPT_VERSION = 'buluhaton-tutor-v2.1-hiligaynon';
+const TUTOR_PROMPT_VERSION = 'buluhaton-tutor-v3.1-math';
+const MATH_RULES = String.raw`
+MATH ACCURACY AND FORMATTING
+- Verify calculations, signs, denominators and units before answering. Check by substitution when applicable.
+- Explain in concise steps in the chosen language. Retain English technical terms in Hiligaynon.
+- Use KaTeX-compatible LaTeX for math only. Write inline math as \(x^2\), standalone equations as \[\frac{(x-h)^2}{a^2}+\frac{(y-k)^2}{b^2}=1\].
+- Use \frac{a}{b}, \sqrt{x}, superscripts and subscripts. Close every group and delimiter. Never use code fences, HTML, dollar delimiters or Markdown styling.
+- Keep each equation short enough for a phone. Use separate lines for steps. In choices use compact inline math.
+- In JSON, escape backslashes so parsed math strings contain single backslashes. Apply the same notation to questions, choices, explanations, hints and learner feedback.
+- In teacherFeedback and skill labels use ordinary words or Unicode math for Word reports.
+`;
 const MAX_TUTOR_WORDS = 200;
 const ANSWER_PATTERN: ChoiceLabel[] = ['B', 'D', 'A', 'C', 'C', 'A', 'D', 'B', 'A', 'C', 'B', 'D', 'D', 'B', 'C'];
 
@@ -47,10 +57,27 @@ function extractOutputText(data: any): string {
   return parts.join('\n').trim();
 }
 
+// Cut only between words and outside paired math. Preserve the original line breaks.
 function limitWords(text: string, maxWords = MAX_TUTOR_WORDS) {
-  const words = text.trim().split(/\s+/).filter(Boolean);
-  if (words.length <= maxWords) return text.trim();
-  return `${words.slice(0, maxWords).join(' ').replace(/[,:;\-]+$/, '')}…`;
+  const value = text.trim();
+  const cutoff = Array.from(value.matchAll(/\S+/g))[maxWords]?.index ?? value.length;
+  let end = cutoff;
+  let resume = 0;
+  for (const match of value.matchAll(/\\\(|\\\[|\$\$/g)) {
+    const start = match.index!;
+    if (start < resume) continue;
+    if (start >= end) break;
+    const close = match[0] === '\\(' ? '\\)' : match[0] === '\\[' ? '\\]' : '$$';
+    const stop = value.indexOf(close, start + 2);
+    resume = stop + 2;
+    if (stop < 0 || stop + 2 > end) {
+      end = start;
+      break;
+    }
+  }
+  if (end === value.length) return value;
+  const complete = value.slice(0, end).trimEnd();
+  return complete ? complete + '…' : 'The equation was incomplete. Please ask for a shorter step.';
 }
 
 function friendlyOpenAiError(status: number, body: OpenAiErrorBody, requestId?: string | null): string {
@@ -58,7 +85,7 @@ function friendlyOpenAiError(status: number, body: OpenAiErrorBody, requestId?: 
   const requestSuffix = requestId ? ` Request ID: ${requestId}` : '';
   if (status === 401) return `The OpenAI API key configured in Supabase is invalid.${requestSuffix}`;
   if (status === 429) return `${original || 'The OpenAI API has no available quota or is temporarily rate-limited.'}${requestSuffix}`;
-  if (body?.error?.code === 'model_not_found') return `The configured OpenAI model is unavailable. Update OPENAI_MODEL and redeploy.${requestSuffix}`;
+  if (body?.error?.code === 'model_not_found') return `The configured OpenAI model is unavailable. Check OPENAI_MODEL and model access.${requestSuffix}`;
   if (status >= 500) return `The AI service had a temporary processing problem. Please try again.${requestSuffix}`;
   return `${original || `OpenAI returned HTTP ${status}.`}${requestSuffix}`;
 }
@@ -97,7 +124,7 @@ You are Buluhaton AI, a Senior High School AI tutor.
 NON-NEGOTIABLE CHARACTERISTICS
 - Be teacher-like, friendly but professional, patient, non-judgmental, safe, and respectful.
 - Scaffold learning in manageable steps. Guide instead of immediately giving final answers.
-- Be direct, clear, concise, and comprehensive. EVERY response must be at most ${MAX_TUTOR_WORDS} words.
+- Be direct, clear, concise, and comprehensive. Each learner-facing chat reply must be at most ${MAX_TUTOR_WORDS} words.
 - Encourage effort and improvement without false praise or exaggerated compliments.
 - Adapt explanations, vocabulary, examples, and pace to the learner's demonstrated level.
 - Identify the specific skill the learner needs to improve and state it respectfully when useful.
@@ -108,6 +135,8 @@ NON-NEGOTIABLE CHARACTERISTICS
 - Be proactive: notice hesitation, repeated misconceptions, or partial understanding and offer a simpler explanation, example, or next step.
 - When useful, provide a small text-based visualization such as a table, flow, labeled steps, comparison, or ASCII diagram.
 - If the learner explicitly asks for an actual image or diagram, give a concise explanation and an image will be generated separately.
+
+${MATH_RULES}
 
 TOPIC BOUNDARY
 - Focus only on the video topic and closely related prerequisite knowledge needed for the competency.
@@ -215,6 +244,7 @@ async function callResponsesApi(
 
 function compactTutorInstructions(input: { topic: string; competency: string; description: string; language: string }) {
   return `You are Buluhaton AI, a patient Senior High School tutor. ${languageInstruction(input.language)} Stay within the lesson topic and competency. Give a short but complete explanation, respectfully correct misconceptions, provide one useful hint or example, and ask one focused follow-up question. Do not exceed ${MAX_TUTOR_WORDS} words.
+${MATH_RULES}
 Topic: ${input.topic}
 Competency: ${input.competency || 'Not specified'}
 Teacher description: ${input.description || 'Not specified'}`;
@@ -259,6 +289,7 @@ async function generateAssessment(apiKey: string, model: string, body: any) {
   const response = await callResponsesApi(apiKey, model, {
     instructions: `${tutorInstructions({ topic, competency, description, language, stage: 'assessment_generation' })}
 
+The chat word cap does not apply to this JSON. Check that exactly one choice is correct per item, including algebraic equivalence.
 Create exactly 15 situational multiple-choice items for Senior High School learners.
 Requirements:
 - Align every item to the stated competency/objective and lesson context.
@@ -366,7 +397,7 @@ Deno.serve(async (request) => {
 
   try {
     const apiKey = Deno.env.get('OPENAI_API_KEY')?.trim();
-    const model = Deno.env.get('OPENAI_MODEL')?.trim() || 'gpt-4.1-mini';
+    const model = Deno.env.get('OPENAI_MODEL')?.trim() || 'gpt-5.4-mini';
     if (!apiKey) return jsonResponse({ error: 'OPENAI_API_KEY is not configured in Supabase Edge Function secrets.' }, 500);
 
     let body: any;
@@ -441,7 +472,7 @@ Incorrect items: ${JSON.stringify(body.incorrectItems || [])}.`,
       return jsonResponse({
         answer: limitWords(String(parsed.learnerFeedback || '')),
         teacherFeedback: parsed.teacherFeedback,
-        promptVersion: 'buluhaton-tutor-v3.0-feedback',
+        promptVersion: 'buluhaton-tutor-v3.1-math-feedback',
       }, 200);
     }
 
@@ -456,12 +487,13 @@ Incorrect items: ${JSON.stringify(body.incorrectItems || [])}.`,
       .slice(-16);
     if (normalizedMessages.length === 0) return jsonResponse({ error: 'At least one conversation message is required.' }, 400);
 
+    let usedModel = model;
     let response: any;
     try {
       response = await callResponsesApi(apiKey, model, {
         instructions: tutorInstructions({ topic, competency, description, language, stage: normalizeUnicodeText(body.stage || 'questions', 80) }),
         input: normalizedMessages,
-        max_output_tokens: 420,
+        max_output_tokens: 1200,
       }, { maxAttempts: 3, operation: `chat-${language}` });
     } catch (primaryError: any) {
       const canUseCompactFallback = Number(primaryError?.status || 0) >= 500 || primaryError?.code === 'openai_network_error';
@@ -478,12 +510,13 @@ Incorrect items: ${JSON.stringify(body.incorrectItems || [])}.`,
         primaryRequestId: primaryError?.requestId,
         fallbackModel,
       });
+      usedModel = fallbackModel;
       response = await callResponsesApi(apiKey, fallbackModel, {
         instructions: compactTutorInstructions({ topic, competency, description, language }),
         input: `Continue this lesson conversation and respond to the learner's latest message. The learner may use pure Hiligaynon.
 
 ${compactConversation}`,
-        max_output_tokens: 360,
+        max_output_tokens: 800,
       }, { maxAttempts: 2, operation: `compact-chat-${language}` });
     }
     const answer = limitWords(extractOutputText(response));
@@ -496,7 +529,7 @@ ${compactConversation}`,
       imageUrl = await generateAndStoreImage(apiKey, `Create a clear, safe, curriculum-aligned educational visual for Senior High School learners about ${topic}. Learning competency: ${competency}. Student request: ${latestStudentText}. Use readable labels, simple composition, and no unnecessary decoration.`);
     }
 
-    return jsonResponse({ answer, imageUrl, model, promptVersion: TUTOR_PROMPT_VERSION }, 200);
+    return jsonResponse({ answer, imageUrl, model: usedModel, promptVersion: TUTOR_PROMPT_VERSION }, 200);
   } catch (error: any) {
     console.error('Unhandled ai-tutor Edge Function error:', error);
     return jsonResponse({

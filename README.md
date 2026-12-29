@@ -1,3 +1,5 @@
+**Math update** — Read [START_HERE.md](START_HERE.md) for setup, testing and deployment.
+
 # Buluhaton AI
 
 Expo SDK 54 project for a QR-based AI microlearning classroom intervention app.
@@ -247,11 +249,11 @@ From the project folder:
 npx supabase login
 npx supabase link --project-ref YOUR_PROJECT_REF
 npx supabase secrets set OPENAI_API_KEY=YOUR_OPENAI_API_KEY
-npx supabase secrets set OPENAI_MODEL=gpt-4.1-mini
+npx supabase secrets set OPENAI_MODEL=gpt-5.4-mini
 npx supabase functions deploy ai-tutor
 ```
 
-`OPENAI_MODEL` is optional. If omitted, the function uses `gpt-4.1-mini`. You may also set it to `gpt-5-mini` if your OpenAI API project has access.
+`OPENAI_MODEL` is optional. If omitted, the function uses `gpt-5.4-mini`. You may also set it to `gpt-5-mini` if your OpenAI API project has access.
 
 Do not place `OPENAI_API_KEY` in `.env` or any `EXPO_PUBLIC_` variable. The Expo app calls the authenticated Supabase Edge Function, and the function calls the OpenAI Responses API.
 
@@ -275,7 +277,7 @@ After replacing the project, deploy the repaired Edge Function again:
 ```bash
 npx supabase link --project-ref YOUR_PROJECT_REF
 npx supabase secrets set OPENAI_API_KEY=YOUR_OPENAI_API_KEY
-npx supabase secrets set OPENAI_MODEL=gpt-4.1-mini
+npx supabase secrets set OPENAI_MODEL=gpt-5.4-mini
 npx supabase functions deploy ai-tutor
 ```
 
@@ -380,7 +382,7 @@ It adds:
 npx supabase login
 npx supabase link --project-ref YOUR_PROJECT_REF
 npx supabase secrets set OPENAI_API_KEY="YOUR_OPENAI_API_KEY"
-npx supabase secrets set OPENAI_MODEL="gpt-4.1-mini"
+npx supabase secrets set OPENAI_MODEL="gpt-5.4-mini"
 npx supabase secrets set OPENAI_IMAGE_MODEL="gpt-image-1"
 npx supabase functions deploy ai-tutor
 ```
@@ -410,7 +412,7 @@ After updating this project, redeploy the function:
 
 ```powershell
 npx supabase link --project-ref YOUR_PROJECT_REF
-npx supabase secrets set OPENAI_MODEL="gpt-4.1-mini"
+npx supabase secrets set OPENAI_MODEL="gpt-5.4-mini"
 npx supabase secrets set OPENAI_FALLBACK_MODEL="gpt-4.1-mini"
 npx supabase functions deploy ai-tutor
 ```

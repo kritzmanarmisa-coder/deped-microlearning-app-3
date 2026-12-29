@@ -1,3 +1,4 @@
+import { MathMessage } from '../components/MathMessage';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as Clipboard from 'expo-clipboard';
 import * as DocumentPicker from 'expo-document-picker';
@@ -2595,7 +2596,7 @@ ${transcript || 'No conversation recorded.'}`,
               <View key={`${message.speaker}-${message.createdAt}-${index}`} style={styles.conversationBubble}>
                 <Text style={[styles.conversationSpeaker, styles.centeredText]}>{message.speaker}</Text>
                 <Text style={[styles.conversationTimestamp, styles.centeredText]}>{new Date(message.createdAt).toLocaleString()}</Text>
-                <Text style={[styles.conversationText, styles.centeredText]}>{message.text}</Text>
+                <MathMessage style={[styles.conversationText, styles.centeredText]} content={message.text} />
               </View>
             ))}
           </ScrollView>

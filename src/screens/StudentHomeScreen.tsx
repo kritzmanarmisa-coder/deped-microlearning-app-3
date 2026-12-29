@@ -1,3 +1,4 @@
+import { MathMessage } from '../components/MathMessage';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as DocumentPicker from 'expo-document-picker';
 import {
@@ -1032,7 +1033,7 @@ function StudentInterventionScreen({ assignment, onBackToInbox, onLearningComple
               <View key={message.id} style={message.role === 'student' ? styles.studentMessageRow : styles.assistantMessageRow}>
                 {message.role === 'assistant' ? <View style={styles.aiAvatarSmall}><Text style={styles.aiAvatarSmallText}>AI</Text></View> : null}
                 <View style={message.role === 'student' ? styles.studentBubble : styles.assistantBubble}>
-                  <Text style={message.role === 'student' ? styles.studentMessageText : styles.assistantMessageText}>{message.content}</Text>
+                  <MathMessage style={message.role === 'student' ? styles.studentMessageText : styles.assistantMessageText} content={message.content} />
                   {message.imageUrl ? <Image accessibilityLabel="AI tutor visualization" resizeMode="contain" source={{ uri: message.imageUrl }} style={styles.tutorVisualization} /> : null}
                   <Text style={message.role === 'student' ? styles.studentMessageTime : styles.assistantMessageTime}>
                     {new Date(message.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
@@ -1070,10 +1071,11 @@ function StudentInterventionScreen({ assignment, onBackToInbox, onLearningComple
                       <Text style={styles.assessmentAttemptLabel}>Attempt {activeAssessment.attemptNumber}</Text>
                       <Text style={styles.assessmentCounter}>Question {currentItemIndex + 1} of 15</Text>
                     </View>
-                    <Text style={styles.assessmentQuestion}>{currentAssessmentItem.question}</Text>
+                    <MathMessage style={styles.assessmentQuestion} content={currentAssessmentItem.question} />
                     {(['A', 'B', 'C', 'D'] as AssessmentChoiceLabel[]).map((label) => (
                       <Pressable
                         accessibilityRole="button"
+                        accessibilityLabel={label + ". " + currentAssessmentItem.choices[label]}
                         key={label}
                         onPress={() => setSelectedAnswer(label)}
                         style={({ pressed }) => [
@@ -1083,10 +1085,10 @@ function StudentInterventionScreen({ assignment, onBackToInbox, onLearningComple
                         ]}
                       >
                         <Text style={[styles.assessmentChoiceLabel, selectedAnswer === label && styles.assessmentChoiceLabelSelected]}>{label}</Text>
-                        <Text style={[styles.assessmentChoiceText, selectedAnswer === label && styles.assessmentChoiceTextSelected]}>{currentAssessmentItem.choices[label]}</Text>
+                        <MathMessage style={[styles.assessmentChoiceText, selectedAnswer === label && styles.assessmentChoiceTextSelected]} content={currentAssessmentItem.choices[label]} choice />
                       </Pressable>
                     ))}
-                    {assessmentHint ? <View style={styles.hintBox}><Text style={styles.hintTitle}>Tutor hint</Text><Text style={styles.hintText}>{assessmentHint}</Text></View> : null}
+                    {assessmentHint ? <View style={styles.hintBox}><Text style={styles.hintTitle}>Tutor hint</Text><MathMessage style={styles.hintText} content={assessmentHint} /></View> : null}
                     <View style={styles.assessmentActionRow}>
                       <AppButton disabled={isAssessmentLoading} title={isAssessmentLoading ? 'Preparing...' : 'Need a Hint'} onPress={() => void requestHint()} variant="outline" style={styles.assessmentActionButton} />
                       <AppButton disabled={!selectedAnswer || isAssessmentLoading} title={currentItemIndex === 14 ? 'Submit Assessment' : 'Save and Continue'} onPress={() => void submitCurrentAnswer()} style={styles.assessmentActionButton} />
@@ -1105,10 +1107,10 @@ function StudentInterventionScreen({ assignment, onBackToInbox, onLearningComple
                     <Text style={styles.reviewHeading}>Items to review</Text>
                     {assessmentResult.incorrectItems.map((item) => (
                       <View key={item.itemNumber} style={styles.reviewItem}>
-                        <Text style={styles.reviewItemTitle}>Item {item.itemNumber} · {item.skill}</Text>
+                        <MathMessage style={styles.reviewItemTitle} content={`Item ${item.itemNumber} · ${item.skill}`} />
                         <Text style={styles.reviewItemText}>Your answer: {item.selectedAnswer}</Text>
-                        <Text style={styles.reviewItemText}>Correct answer: {item.correctAnswer} — {item.correctAnswerText}</Text>
-                        <Text style={styles.reviewExplanation}>{item.explanation}</Text>
+                        <MathMessage style={styles.reviewItemText} content={`Correct answer: ${item.correctAnswer} — ${item.correctAnswerText}`} />
+                        <MathMessage style={styles.reviewExplanation} content={item.explanation} />
                       </View>
                     ))}
                   </>
@@ -1824,6 +1826,8 @@ const styles = StyleSheet.create({
     fontWeight: '900',
   },
   assistantBubble: {
+    minWidth: 0,
+    flexGrow: 1,
     backgroundColor: colors.surface,
     borderColor: colors.border,
     borderRadius: radii.lg,
