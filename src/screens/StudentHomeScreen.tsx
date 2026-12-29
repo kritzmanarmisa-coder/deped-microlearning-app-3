@@ -750,6 +750,9 @@ function StudentInterventionScreen({ assignment, onBackToInbox, onLearningComple
   const [videoNote,setVideoNote]=useState('');
   const [offline,setOffline]=useState(false);
   const [quizReady,setQuizReady]=useState(false);
+  const [quizFailed,setQuizFailed]=useState(false);
+  const preparingLabel='Buluhaton AI is preparing your personalized assessment. Please wait...';
+  const retryLabel='Your assessment is taking longer than expected. Please try again. Your learning progress has been saved.';
   const [finishing,setFinishing]=useState(false);
   const [retryLoad,setRetryLoad]=useState(0);
   const failedLoad=useRef(false);
@@ -769,6 +772,7 @@ function StudentInterventionScreen({ assignment, onBackToInbox, onLearningComple
   useEffect(()=>{
     let active=true;
     setQuizReady(false);
+    setQuizFailed(false);
     if (!progress.videoCompleted || !tutorSession.languagePreference || tutorSession.completed || activeAssessment || isLoadingChat) return;
     const timer=setTimeout(()=>{
       void warmQuiz(assignment,tutorSession).then(()=>{if(active)setQuizReady(true);}).catch(()=>{ /* retry on Start */ });
@@ -1058,10 +1062,11 @@ function StudentInterventionScreen({ assignment, onBackToInbox, onLearningComple
     starting.current=true;
     setIsAssessmentLoading(true);
     setChatError('');
-    setAssessmentResult(undefined);
+    setQuizFailed(false);
     setAssessmentHint('');
     try {
       const result = await startAssessment(session, assignment, tutorSession);
+      setAssessmentResult(undefined);
       setTutorSession(result.tutorSession);
       setActiveAssessment(result.assessment);
       const index=result.assessment.items.findIndex(i=>!i.studentAnswer);
@@ -1069,8 +1074,9 @@ function StudentInterventionScreen({ assignment, onBackToInbox, onLearningComple
       setAssessmentStarted(index!==0);
       setCurrentItemIndex(index<0?14:index);
       setSelectedAnswer(result.assessment.items[index<0?14:index]?.studentAnswer);
-    } catch (error) {
-      setChatError(error instanceof Error ? error.message : 'Unable to prepare the assessment.');
+    } catch {
+      setQuizReady(false);
+      setQuizFailed(true);
     } finally {
       starting.current=false;
       setIsAssessmentLoading(false);
@@ -1266,10 +1272,13 @@ function StudentInterventionScreen({ assignment, onBackToInbox, onLearningComple
                     ))}
                   </>
                 ) : <Text style={styles.reviewExplanation}>You answered all items correctly.</Text>}
+                {!assessmentResult.passed && (quizFailed || isAssessmentLoading) ? (
+                  <Text accessibilityLiveRegion="polite" style={styles.assessmentPromptText}>{quizFailed ? retryLabel : preparingLabel}</Text>
+                ) : null}
                 {!assessmentResult.passed ? (
                   <View style={styles.assessmentActionRow}>
-                    <AppButton title="Review with Tutor" onPress={() => setAssessmentResult(undefined)} variant="outline" style={styles.assessmentActionButton} />
-                    <AppButton disabled={isAssessmentLoading} title={isAssessmentLoading ? 'Preparing...' : 'Take Another Assessment'} onPress={() => void prepareAssessment()} style={styles.assessmentActionButton} />
+                    <AppButton disabled={isAssessmentLoading} title="Review with Tutor" onPress={() => setAssessmentResult(undefined)} variant="outline" style={styles.assessmentActionButton} />
+                    <AppButton disabled={isAssessmentLoading} title={quizFailed ? 'Try Again' : 'Take Another Assessment'} onPress={() => void prepareAssessment()} style={styles.assessmentActionButton} />
                   </View>
                 ) : <Text style={styles.redirectText}>Congratulations. Returning to My Buluhaton, where this intervention will be marked Completed...</Text>}
               </View>
@@ -1277,9 +1286,11 @@ function StudentInterventionScreen({ assignment, onBackToInbox, onLearningComple
 
             {tutorSession.languagePreference && !activeAssessment && !assessmentResult && !readOnly ? (
               <View style={styles.assessmentPromptCard}>
-                <Text style={styles.assessmentPromptTitle}>{quizReady ? 'Your assessment is ready.' : 'Ready to check your mastery?'}</Text>
-                <Text style={styles.assessmentPromptText}>Continue asking questions, or begin a new 15-item assessment when you are ready.</Text>
-                <AppButton disabled={isAssessmentLoading} title={isAssessmentLoading ? 'Preparing your questions…' : 'Start 15-Item Assessment'} onPress={() => void prepareAssessment()} />
+                <Text style={styles.assessmentPromptTitle}>{quizReady && !quizFailed ? 'Your assessment is ready.' : 'Ready to check your mastery?'}</Text>
+                <Text accessibilityLiveRegion="polite" style={styles.assessmentPromptText}>
+                  {isAssessmentLoading ? preparingLabel : quizFailed ? retryLabel : 'Continue asking questions, or begin a new 15-item assessment when you are ready.'}
+                </Text>
+                <AppButton disabled={isAssessmentLoading} title={quizFailed ? 'Try Again' : 'Start 15-Item Assessment'} onPress={() => void prepareAssessment()} />
               </View>
             ) : null}
 

@@ -10,7 +10,7 @@ const calls = [];
 const env = {OPENAI_API_KEY:'mock'};
 const context = {
   exports:{},require: name=>{assert.equal(name,'npm:katex@0.19.4');return {default:require('katex')};},
-  Request, Response, setTimeout: fn => fn(),
+  Request, Response, AbortSignal, setTimeout: fn => fn(),
   Deno: {serve(fn){serve = fn;}, env:{get:key=>env[key]}},
   fetch: async (_, opts) => {
     const data = JSON.parse(opts.body);
@@ -36,6 +36,19 @@ const fixture={question:'Which equation describes a circle centered at the origi
  choices:{A:'\\(x^2+y^2=9\\)',B:'\\(x^2+y^2=3\\)',C:'\\(x^2-y^2=9\\)',D:'\\(x^2-y^2=3\\)'},
  correctAnswer:'A',skill:'Circle',explanation:'The radius squared is \\(3^2=9\\).'};
 context.checkItem(fixture);
+const tex=String.raw`{"question":"Simplify \(\frac{3}{4} + \sqrt{9}\)."}`;
+assert.equal(context.assessmentJSON(tex).question,String.raw`Simplify \(\frac{3}{4} + \sqrt{9}\).`);
+const escaped=JSON.stringify({question:'Use \\(\\frac{3}{4}\\).\nThen solve.'});
+assert.equal(context.assessmentJSON(escaped).question,JSON.parse(escaped).question);
+const object=JSON.stringify(fixture);
+const head='{"items":['+object;
+const broken=head.padEnd(6566,' ')+object+']}';
+assert.throws(()=>JSON.parse(broken),/6566/);
+assert.equal(context.readItems(broken,5).length,2);
+assert.equal(context.readItems(head+','+object.slice(0,-8),5).length,1);
+assert.equal(context.readItems('{"items":[',5).length,0);
+console.log('Passed position 6566, truncated items and escaped and unescaped TeX checks.');
+
 for(const invalid of [
   {correctAnswer:'E'},{explanation:''},{question:'What is \\(\\frac{1}{\\)?'},
   {question:'Which value of x^2 is correct?'},{explanation:'Choice A is correct.'},
@@ -86,12 +99,18 @@ async function chat() {
   assert.equal(context.requestsPicture('Draw a parabola'),true);
   Object.assign(env,{SUPABASE_URL:'https://mock.invalid',SUPABASE_ANON_KEY:'public-test',SUPABASE_SERVICE_ROLE_KEY:'server-test'});
   context.crypto=require('node:crypto').webcrypto;
-  let stored,round=0,review=0;
+  let stored,round=0,review=0,partial=[],inFlight=0,peak=0;
+  const sizes=[];
   context.fetch=async (url,options)=>{
     const input=JSON.parse(options.body);
     if(url.endsWith('/class_plan')){
       assert.equal(options.headers.Authorization,'Bearer student-test');
       return Response.json({token:'lease',topic:'Circle',language:'english',attemptNumber:1});
+    }
+    if(url.endsWith('/class_partial')){
+      assert.equal(options.headers.Authorization,'Bearer server-test');
+      if(input.part)partial=input.part;
+      return Response.json(partial);
     }
     if(url.endsWith('/class_store')){
       assert.equal(options.headers.Authorization,'Bearer server-test');
@@ -101,31 +120,75 @@ async function chat() {
     if(input.max_output_tokens===32)return Response.json({output_text:'NO'});
     if(input.text.format.name==='independent_check'){
       review++;
+      if(review===1)return Response.json({output_text:'{"keys":["A" "B"]}'});
       const batch=JSON.parse(input.input);
       const keys=batch.map((item,i)=>{
         assert.equal(item.correctAnswer,undefined);
-        if(review===1 && i===0)return 'X';
+        if(review===2 && i===0)return 'X';
         return Object.keys(item.choices).find(k=>item.choices[k]===fixture.choices.A);
       });
       return Response.json({output_text:JSON.stringify({keys})});
     }
     assert.ok(input.input.includes('Variation:'));
     assert.equal(input.stream,undefined);
-    round++;
+    const n=++round;
     const count=input.text.format.schema.properties.items.minItems;
-    assert.equal(count,round===1?15:2);
-    return Response.json({output_text:JSON.stringify({items:Array.from({length:count},(_,i)=>({
-      ...fixture,question:'Case '+round+'-'+i+' '+fixture.question,explanation:round===1 && i===1?'':fixture.explanation
-    }))})});
+    sizes.push(count);
+    peak=Math.max(peak,++inFlight);
+    await new Promise(resolve=>setTimeout(resolve,5));
+    inFlight--;
+    const items=Array.from({length:count},(_,i)=>({
+      ...fixture,question:'Case '+n+'-'+i+' '+fixture.question,explanation:n===1 && i===1?'':fixture.explanation
+    }));
+    let output=JSON.stringify({items});
+    if(n===1) output=output.replace('},{','}{'); // missing comma at an array boundary
+    if(n===2) output=output.slice(0,-25); // truncated last question
+    return Response.json({status:n===2?'incomplete':'completed',output_text:output});
   };
   const result=await serve(new Request('https://example.invalid',{method:'POST',headers:{Authorization:'Bearer student-test'},
     body:JSON.stringify({action:'prepare_quiz',topic:'Circle',sessionId:'mock',attemptNumber:1})}));
   assert.deepEqual(await result.json(),{ready:true});
   assert.equal(stored.length,15);
-  assert.equal(round,2); assert.equal(review,2);
+  assert.equal(round,4); assert.equal(review,3); assert.equal(peak,2);
+  assert.deepEqual(sizes,[5,5,5,3]);
+  assert.equal(partial.length,12);
+  assert.ok(partial.every(original=>stored.some(q=>q.question===original.question)));
+  console.log('Recovered missing comma, truncation and malformed review. Preserved 12 accepted items. Batches:',sizes);
   assert.ok(stored.every(i=>i.choices[i.correctAnswer]===fixture.choices.A));
+  const resumed=await context.generateAssessment('mock','model',{},partial);
+  assert.equal(resumed.length,15);
+  assert.deepEqual(sizes,[5,5,5,3,3]);
+  const working=context.fetch;
+  let malformedCalls=0;
+  context.fetch=async()=>{malformedCalls++;return Response.json({output_text:'{"items":['});};
+  await assert.rejects(context.generateAssessment('mock','model',{},partial),/still in preparation/);
+  assert.equal(malformedCalls,3);
+  context.fetch=working;
+  console.log('Verified bounded failed retries and resuming a 12-item checkpoint with only three replacements.');
   assert.equal(await context.relevantPicture('mock','test','Circle','Equation','Draw a cat'),false);
   console.log('Passed individual quiz handoff, answer mapping, no key in draft response, and image request checks.');
+  // Exercise the real five-item batch scheduler with a synthetic class and fake OpenAI replies.
+  let generated=0, reviewed=0;
+  context.fetch=async (_,opts)=>{
+    const request=JSON.parse(opts.body);
+    if(request.text.format.name==='independent_check'){
+      reviewed++;
+      return Response.json({output_text:JSON.stringify({keys:JSON.parse(request.input).map(item=>
+        Object.keys(item.choices).find(k=>item.choices[k]===fixture.choices.A))})});
+    }
+    const batchId=++generated;
+    const count=request.text.format.schema.properties.items.maxItems;
+    assert.equal(count,5);
+    await new Promise(resolve=>setTimeout(resolve,1));
+    return Response.json({output_text:JSON.stringify({items:Array.from({length:count},(_,i)=>({
+      ...fixture,question:'Example '+batchId+'-'+i+' '+fixture.question
+    }))})});
+  };
+  const quizzes=await Promise.all(Array.from({length:80},()=>context.generateAssessment('mock','model',{topic:'Circle'})));
+  assert.equal(generated,240);
+  assert.equal(reviewed,80);
+  assert.ok(quizzes.every(q=>q.length===15 && q.every(item=>item.choices[item.correctAnswer]===fixture.choices.A)));
+  console.log('80 simulated assessment preparations passed, 240 five-question batches, 1200 answer mappings checked.');
   let active=0, maxActive=0, count=0;
   context.fetch=async (_,opts)=>{
     count++; active++; maxActive=Math.max(maxActive,active);

@@ -1,11 +1,17 @@
-# Buluhaton AI | Assessment update
+# Buluhaton AI | Assessment recovery
 
-This version uses deped-microlearning-app-3(2).zip. The update changes assessment creation, checks, answer ordering and equation display. The original video gate, 15 questions, mastery at 13/15, languages, complete tutor responses and answer recovery remain.
+Source: deped-microlearning-app-3(3).zip. Only assessment preparation, recovery, the associated tests and these notes have changed. Existing attempts and scores are retained. The chat remains non-streaming.
+
+## What changed
+
+New assessments use three batches of five, with at most two batches in flight per quiz. An independent review checks the proposed answers. The app recovers only complete question objects from malformed responses and checks their syntax, options, math and keys. It requests replacements for missing or rejected items up to two more times, subject to the time budget. A new server-only checkpoint retains approved items if a later round fails. A retry can resume the same draft until the lesson or language changes. A failure before a checkpoint may require new questions. Never use the service role key in your frontend.
+
+The 2–5 second goal applies to opening a prepared quiz. Generating a fresh set, especially with retries, can take longer and use more billed requests. The number of simultaneous reservations remains limited to 24. If the draft is unfinished, students see the preparation notice. If preparation fails, Try Again uses their existing session. No additional video viewing is required.
 
 ## Update an existing classroom installation
 
 1. Back up your current app and database. Use test accounts first. Extract the ZIP and open the folder containing package.json. Restore the .env file from your original project. Check that its Supabase URL points to the intended project. Run npm ci.
-2. Between classes, open Supabase → SQL Editor. Run all of the updated supabase/classroom.sql even if you installed the earlier release. It keeps the existing class_start(sid_in uuid, num int) interface. Do not rerun schema.sql on an existing installation. The migration adds an answer-order reservation and makes old, unstarted drafts eligible for replacement. It leaves existing in-progress and graded questions unchanged.
+2. For the previous assessment release with its database update installed, open Supabase → SQL Editor and run supabase/assessment_recovery.sql once. If the classroom migration was never installed, or you still use the older classroom version without key_order, run the included supabase/classroom.sql first. Do not rerun schema.sql on an existing project. The recovery migration is safe to repeat. Without it, recovery is limited to the current request.
 3. In the same project folder sign in, link to the matching Supabase project and publish the function.
 
        npx supabase login

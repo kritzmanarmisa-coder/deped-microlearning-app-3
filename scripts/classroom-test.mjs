@@ -15,6 +15,10 @@ async function run(){
  base.slice(base.indexOf('create table if not exists public.privacy_consents')));
  await db.exec(sql('classroom.sql'));
  await db.exec(sql('classroom.sql'));
+ await db.exec(sql('assessment_recovery.sql'));
+ await db.exec(sql('assessment_recovery.sql'));
+ assert.equal(await one("select has_function_privilege('authenticated','public.class_partial(uuid,jsonb)','EXECUTE')"),false);
+ assert.equal(await one("select has_function_privilege('anon','public.class_partial(uuid,jsonb)','EXECUTE')"),false);
  const teacher=uuid();
  await db.query("insert into profiles(id,display_name) values ($1,'Teacher')",[teacher]);
  const lesson=await one("insert into interventions(owner_profile_id,subject_name,topic,competency,description,video_source_type,video_uri) values($1,'Math','Ellipse','Write an equation','Lesson','link','local') returning id",[teacher]);
@@ -44,10 +48,21 @@ async function run(){
   for(const u of users){
     keys.set(u.id,(keys.size.toString(4).padStart(15,'0')).replace(/[0123]/g,v=>'ABCD'[Number(v)]));
     u.token=wave[u.index].token || (await plan(u)).token;
+    if(u.index===0){
+      const partial=mock(u.id).slice(0,12);
+      const previous=u.token;
+      assert.equal(await one('select class_partial($1,$2)',[u.token,JSON.stringify(partial)]),true);
+      await store(u,null);
+      u.token=(await plan(u)).token;
+      assert.notEqual(previous,u.token);
+      assert.equal(await one('select class_partial($1,null)',[previous]),null);
+      assert.deepEqual(await one('select class_partial($1,null)',[u.token]),partial);
+    }
     if(u.index===1)assert.equal(await store(u,mock(users[0].id).reverse()),false);
     if(u.index===1)assert.equal(await store(u,mock(u.id).map((q,i)=>({...q,correctAnswer:keys.get(users[0].id)[i]}))),false);
     assert.equal(await store(u,mock(u.id)),true);
     assert.equal((await plan(u)).ready,true);
+    if(!u.index)assert.equal(await one('select verified_items from buluhaton_private.drafts where sid=$1',[u.sid]),null);
   }
   const start=u=>call(u,'class_start($1,1)',[u.sid]);
   const save=(u,finish)=>call(u,'class_answers($1,$2,$3)',[u.attempt.id,JSON.stringify(u.answers),finish]);

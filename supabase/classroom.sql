@@ -47,7 +47,7 @@ create or replace function public.class_store(token_in uuid, questions jsonb)
 returns boolean language plpgsql security definer set search_path=public,pg_temp as $$
 declare ordering text; sig text; distinct_count int;
 begin
- if questions is null then
+ if questions is null or questions='null'::jsonb then
   update buluhaton_private.drafts set expires=now(),lease=null where lease=token_in and items is null;
   return false;
  end if;

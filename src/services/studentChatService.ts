@@ -503,14 +503,24 @@ export function warmQuiz(assignment: AssignedIntervention, t: TutorSessionState)
   if (current) return current;
   const task = (async () => {
     let collisions = 0;
+    let connectionRetries = 0;
     const deadline = Date.now() + 300000;
     while (Date.now() < deadline) {
-      const result = await invokeTutorFunction<AiTutorResponse & {ready?:boolean; collision?:boolean}>({
-        action:'prepare_quiz', topic:assignment.topic, sessionId:t.id, attemptNumber:t.attemptCount+1,
-      });
+      let result:AiTutorResponse & {ready?:boolean; collision?:boolean; waiting?:boolean};
+      try {
+        result = await invokeTutorFunction<typeof result>({
+          action:'prepare_quiz', topic:assignment.topic, sessionId:t.id, attemptNumber:t.attemptCount+1,
+        });
+      } catch (error) {
+        // A disconnected client may have a completed draft on the server. Reclaiming is idempotent.
+        if (connectionRetries++ || !(error instanceof Error) || !/connect|network|fetch|json|timeout|temporar/i.test(error.message)) throw error;
+        await delay(500 + Math.random()*500);
+        continue;
+      }
       if (result.ready) { ready.add(key); return; }
-      if (result.collision && ++collisions >= 3) break;
-      await delay(4000 + Math.random()*4500);
+      if (result.collision && ++collisions < 3) continue;
+      if (!result.waiting) break;
+      await delay(3500 + Math.random()*3500);
     }
     throw new Error('Your questions are still being prepared. Please try again.');
   })().finally(()=>preparing.delete(key));
@@ -531,7 +541,7 @@ export async function startAssessment(session:StudentSession, assignment:Assigne
       const assessment:AssessmentAttempt = {id:data.id,attemptNumber:t.attemptCount+1,status:'in_progress',items:data.items.map(toAssessmentItem)};
       return {assessment,tutorSession:toTutorSession(data.session)};
     }
-    await warmQuiz(assignment,t);
+    if(i===0) await warmQuiz(assignment,t);
   }
   throw new Error('Please reopen the intervention.');
 }
